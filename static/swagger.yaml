@@ -685,7 +685,7 @@ paths:
           $ref: '#/components/responses/RateLimited'
     patch:
       tags: [Chat]
-      summary: Update the conversation's maximum transcript search scope
+      summary: Rename a conversation or update its maximum transcript search scope
       operationId: updateChatConversation
       security:
         - cookieAuth: []
@@ -697,11 +697,17 @@ paths:
           application/json:
             schema:
               type: object
-              required: [search_scope]
+              anyOf:
+                - required: [search_scope]
+                - required: [title]
               properties:
                 search_scope:
                   type: string
                   enum: [current_transcript, my_transcripts]
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
       responses:
         '200':
           description: Updated conversation
@@ -721,6 +727,33 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+    delete:
+      tags: [Chat]
+      summary: Delete a conversation and its messages
+      operationId: deleteChatConversation
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      responses:
+        '200':
+          description: Conversation deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message:
+                    type: string
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
   /api/v1/chat/conversations/{conversation_id}/export:
     get:

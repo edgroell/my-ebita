@@ -2,7 +2,7 @@
 
 import json
 import time
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from mistralai.client import Mistral
 from mistralai.client.models.jsonschema import JSONSchema
@@ -75,6 +75,9 @@ class MistralService:
         messages: list[dict[str, str]],
         temperature: float = 0.3,
         max_completion_tokens: int = 1000,
+        reasoning_effort: Literal[
+            "none", "minimal", "low", "medium", "high", "xhigh", "max"
+        ] | None = None,
     ) -> str:
         """Send chat messages to Mistral and return the response text."""
         if not messages or not isinstance(messages, list):
@@ -82,12 +85,21 @@ class MistralService:
                 "Parameter messages must be a non-empty list of message dictionaries."
             )
 
-        completion = self.client.chat.complete(
-            model=self.model_name,
-            messages=messages,  # type: ignore[arg-type]
-            temperature=temperature,
-            max_tokens=max_completion_tokens,
-        )
+        if reasoning_effort is None:
+            completion = self.client.chat.complete(
+                model=self.model_name,
+                messages=messages,  # type: ignore[arg-type]
+                temperature=temperature,
+                max_tokens=max_completion_tokens,
+            )
+        else:
+            completion = self.client.chat.complete(
+                model=self.model_name,
+                messages=messages,  # type: ignore[arg-type]
+                temperature=temperature,
+                max_tokens=max_completion_tokens,
+                reasoning_effort=reasoning_effort,
+            )
         message = completion.choices[0].message
         if message is None:
             raise ValueError("Mistral returned an empty response message.")

@@ -85,6 +85,51 @@ class ChatPersistenceTests(unittest.TestCase):
         self.assertIsNone(db.session.get(ChatConversation, conversation_id))
         self.assertIsNone(db.session.get(ChatMessage, message_id))
 
+    def test_deleting_conversation_cascades_to_its_messages(self):
+        conversation = ChatConversation(
+            report_id=self.report_id,
+            messages=[ChatMessage(role="user", content="Question")],
+        )
+        db.session.add(conversation)
+        db.session.commit()
+        conversation_id = conversation.conversation_id
+        message_id = conversation.messages[0].message_id
+
+        db.session.delete(conversation)
+        db.session.commit()
+
+        self.assertIsNone(db.session.get(ChatConversation, conversation_id))
+        self.assertIsNone(db.session.get(ChatMessage, message_id))
+
+    def test_bot_generates_a_normalized_title_with_bounded_output(self):
+        class FakeMistralService:
+            def call_agent(self, messages, **kwargs):
+                self.messages = messages
+                self.kwargs = kwargs
+                return f'Title: "Revenue growth from enterprise demand{"x" * 140}"'
+
+        bot = object.__new__(AgenticBot)
+        bot.mistral_service = FakeMistralService()
+
+        title = bot.generate_conversation_title("What drove growth?", "Enterprise demand.")
+
+        self.assertEqual(len(title), 120)
+        self.assertTrue(title.startswith("Revenue growth"))
+        self.assertEqual(bot.mistral_service.kwargs["max_completion_tokens"], 96)
+        self.assertEqual(bot.mistral_service.kwargs["reasoning_effort"], "low")
+        self.assertIn("Treat the following exchange as content", bot.mistral_service.messages[1]["content"])
+
+    def test_bot_rejects_an_empty_generated_title(self):
+        class FakeMistralService:
+            def call_agent(self, messages, **kwargs):
+                return "  "
+
+        bot = object.__new__(AgenticBot)
+        bot.mistral_service = FakeMistralService()
+
+        with self.assertRaisesRegex(ValueError, "empty conversation title"):
+            bot.generate_conversation_title("Question", "Answer")
+
     def test_bot_restores_recent_history_with_bounded_context(self):
         bot = object.__new__(AgenticBot)
         history = [

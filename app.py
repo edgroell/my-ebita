@@ -971,17 +971,49 @@ def _conversation_json(conversation: ChatConversation) -> dict[str, Any]:
     }
 
 
-def _save_user_chat_message(conversation: ChatConversation, content: str) -> None:
+def _save_user_chat_message(
+    conversation: ChatConversation,
+    content: str,
+) -> str | None:
+    has_messages = ChatMessage.query.filter_by(
+        conversation_id=conversation.conversation_id,
+    ).first() is not None
+    provisional_title = None
     db.session.add(ChatMessage(
         conversation_id=conversation.conversation_id,
         role='user',
         content=content,
     ))
-    if conversation.title == 'New conversation':
+    if not has_messages and conversation.title == 'New conversation':
         title = ' '.join(content.split())
         conversation.title = title[:117].rstrip() + '...' if len(title) > 120 else title
+        provisional_title = conversation.title
     conversation.updated_at = datetime.now()
     db.session.commit()
+    return provisional_title
+
+
+def _apply_generated_chat_title(
+    bot: AgenticBot,
+    conversation: ChatConversation,
+    provisional_title: str | None,
+    question: str,
+    answer: str,
+) -> None:
+    if provisional_title is None:
+        return
+    try:
+        generated_title = bot.generate_conversation_title(question, answer)
+    except Exception as error:
+        app.logger.warning(
+            f"Failed to generate a title for conversation {conversation.conversation_id}: {error}",
+            exc_info=True,
+        )
+        return
+
+    db.session.refresh(conversation)
+    if conversation.title == provisional_title:
+        conversation.title = generated_title
 
 
 def _save_assistant_chat_message(conversation: ChatConversation, content: str) -> None:
@@ -1075,13 +1107,30 @@ def update_chat_conversation(conversation_id: int):
     if not isinstance(data, dict):
         return jsonify({'error': 'A JSON request body is required'}), 400
 
-    search_scope = data.get('search_scope')
-    if search_scope not in {'current_transcript', 'my_transcripts'}:
-        return jsonify({
-            'error': "search_scope must be 'current_transcript' or 'my_transcripts'"
-        }), 400
+    if not set(data).issubset({'search_scope', 'title'}):
+        return jsonify({'error': 'Only title and search_scope can be updated'}), 400
+    if not data:
+        return jsonify({'error': 'Provide a title or search_scope to update'}), 400
 
-    conversation.search_scope = search_scope
+    search_scope = data.get('search_scope')
+    if 'search_scope' in data:
+        if search_scope not in {'current_transcript', 'my_transcripts'}:
+            return jsonify({
+                'error': "search_scope must be 'current_transcript' or 'my_transcripts'"
+            }), 400
+
+    title = data.get('title')
+    if 'title' in data:
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 120:
+            return jsonify({
+                'error': 'title must be a non-empty string of at most 120 characters'
+            }), 400
+
+    if 'search_scope' in data:
+        conversation.search_scope = search_scope
+    if 'title' in data:
+        assert isinstance(title, str)
+        conversation.title = title.strip()
     conversation.updated_at = datetime.now()
     try:
         db.session.commit()
@@ -1091,6 +1140,28 @@ def update_chat_conversation(conversation_id: int):
         return jsonify({'error': 'Failed to update conversation'}), 500
 
     return jsonify({'conversation': _conversation_json(conversation)})
+
+
+@app.route('/api/v1/chat/conversations/<int:conversation_id>', methods=['DELETE'])
+@login_required
+@limiter.limit("30 per minute")
+def delete_chat_conversation(conversation_id: int):
+    conversation = _get_owned_chat_conversation(conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Conversation not found'}), 404
+
+    try:
+        db.session.delete(conversation)
+        db.session.commit()
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(
+            f"Failed to delete conversation {conversation_id}: {error}",
+            exc_info=True,
+        )
+        return jsonify({'error': 'Failed to delete conversation'}), 500
+
+    return jsonify({'message': 'Conversation deleted'})
 
 
 @app.route('/api/v1/chat', methods=['POST'])
@@ -1121,7 +1192,7 @@ def chat_with_bot():
 
     user_message = message.strip()
     try:
-        _save_user_chat_message(conversation, user_message)
+        provisional_title = _save_user_chat_message(conversation, user_message)
     except Exception as error:
         db.session.rollback()
         app.logger.error(f"Failed to save user message for conversation {conversation_id}: {error}", exc_info=True)
@@ -1135,6 +1206,13 @@ def chat_with_bot():
         return jsonify({'error': 'Failed to generate response'}), 500
 
     try:
+        _apply_generated_chat_title(
+            bot,
+            conversation,
+            provisional_title,
+            user_message,
+            response_text,
+        )
         _save_assistant_chat_message(conversation, response_text)
     except Exception as error:
         db.session.rollback()
@@ -1178,7 +1256,7 @@ def stream_chat_with_transcript(transcript_id: int):
 
     user_message = user_message.strip()
     try:
-        _save_user_chat_message(conversation, user_message)
+        provisional_title = _save_user_chat_message(conversation, user_message)
     except Exception as error:
         db.session.rollback()
         app.logger.error(f"Failed to save user message for conversation {conversation_id}: {error}", exc_info=True)
@@ -1192,6 +1270,13 @@ def stream_chat_with_transcript(transcript_id: int):
         return jsonify({'error': 'Failed to generate response'}), 500
 
     try:
+        _apply_generated_chat_title(
+            bot,
+            conversation,
+            provisional_title,
+            user_message,
+            response_text,
+        )
         _save_assistant_chat_message(conversation, response_text)
     except Exception as error:
         db.session.rollback()

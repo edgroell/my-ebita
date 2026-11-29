@@ -60,9 +60,12 @@ The API provides comprehensive endpoints for:
 - `GET /api/v1/reports/{report_id}/chat/conversations` - List conversations for an analysis report
 - `POST /api/v1/reports/{report_id}/chat/conversations` - Create a conversation for an analysis report
 - `GET /api/v1/chat/conversations/{conversation_id}` - Load a conversation and its messages
-- `PATCH /api/v1/chat/conversations/{conversation_id}` - Set the conversation's search scope
+- `PATCH /api/v1/chat/conversations/{conversation_id}` - Rename a conversation or set its search scope
+- `DELETE /api/v1/chat/conversations/{conversation_id}` - Delete a conversation and its messages
 - `POST /api/v1/chat` - Send a message (`conversation_id` and `message` required; 20 req/min)
 - `GET /api/v1/chat/conversations/{conversation_id}/export` - Download a conversation as JSON
+
+New conversations are automatically titled from the first exchange. Use the per-conversation actions in the report chat to rename, download, or delete a conversation.
 
 All endpoints require authentication except `/login` and `/register`.
 
