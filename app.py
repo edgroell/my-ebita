@@ -17,17 +17,23 @@ from flask_login import (  # pyright: ignore[reportMissingImports]
 from flask_limiter import Limiter  # pyright: ignore[reportMissingImports]
 from flask_limiter.util import get_remote_address  # pyright: ignore[reportMissingImports]
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict
+from typing import Any
 import logging
 from logging.handlers import RotatingFileHandler
 from functools import wraps
-import time
-from threading import Thread
 from flask_swagger_ui import get_swaggerui_blueprint
 from sqlalchemy import inspect, text  # pyright: ignore[reportMissingImports]
+from werkzeug.utils import secure_filename
 
 # Importing database and data manager
-from data.data_models import db, EarningsCallTranscript, User
+from data.data_models import (
+    db,
+    AnalysisReport,
+    ChatConversation,
+    ChatMessage,
+    EarningsCallTranscript,
+    User,
+)
 from data.data_manager import DataManager
 
 # Import AI components
@@ -133,9 +139,6 @@ try:
     app.logger.info("RAG Manager initialized successfully")
 except Exception as e:
     app.logger.error(f"Failed to initialize RAG Manager: {e}")
-
-# Dictionary to store active bots per transcript
-active_bots: Dict[int, AgenticBot] = {}
 
 # --- Flask-Login User Loader ---
 @login_manager.user_loader
@@ -312,20 +315,8 @@ def login():
 @limiter.limit("20 per hour")
 def logout():
     username = current_user.username
-    user_id = current_user.user_id
-    
-    # Clean up user's active bot sessions
-    bots_to_remove = []
-    for transcript_id, bot in active_bots.items():
-        if bot.user_id == str(user_id):
-            bots_to_remove.append(transcript_id)
-    
-    for transcript_id in bots_to_remove:
-        del active_bots[transcript_id]
-        app.logger.info(f"Cleaned up bot session for transcript {transcript_id}")
-    
     logout_user()
-    app.logger.info(f"User logged out: {username}, cleaned up {len(bots_to_remove)} bot sessions")
+    app.logger.info(f"User logged out: {username}")
     flash('You have been logged out.', 'info')
     return redirect(url_for('index'))
 
@@ -905,190 +896,311 @@ def download_analysis_report(report_id):
     return response
 
 # -----------------------------------------------------
-# Agentic Bot Chat (Step 5)
+# Persistent Chat Conversations
 # -----------------------------------------------------
 
-def _get_or_create_bot(transcript_id: int) -> AgenticBot:
-    """Get or create a bot instance for the given transcript ID."""
-    if transcript_id in active_bots:
-        app.logger.debug(f"Reusing existing bot for transcript {transcript_id}")
-        return active_bots[transcript_id]
-    
-    try:
-        if not rag_manager:
-            app.logger.error("RAG Manager not initialized")
-            raise RuntimeError("RAG Manager not initialized")
-        if not mistral_service:
-            app.logger.error("Mistral service not initialized")
-            raise RuntimeError("Mistral service not initialized; configure MISTRAL_API_KEY")
-        
-        # Get transcript to verify it exists
-        transcript = data_manager.get_transcript_by_id(transcript_id)
-        if not transcript:
-            app.logger.error(f"Transcript {transcript_id} not found in database")
-            raise ValueError(f"Transcript {transcript_id} not found")
-        
-        app.logger.info(f"Creating new bot for transcript {transcript_id}")
-        
-        # Create new bot instance with RAG manager
-        bot = AgenticBot(
-            rag_manager=rag_manager,
-            transcript_id=transcript_id,
-            mistral_service=mistral_service,
-            staan_api_key=os.environ.get("STAAN_API_KEY"),
-            user_id=str(current_user.user_id) if current_user.is_authenticated else None
+def _get_owned_chat_conversation(conversation_id: int) -> ChatConversation | None:
+    conversation = db.session.get(ChatConversation, conversation_id)
+    if (
+        conversation is None
+        or conversation.analysis_report.user_id != current_user.user_id
+    ):
+        return None
+    return conversation
+
+
+def _conversation_turns(conversation_id: int) -> list[dict[str, str]]:
+    messages = (
+        ChatMessage.query
+        .filter_by(conversation_id=conversation_id)
+        .order_by(ChatMessage.message_id.desc())
+        .limit(20)
+        .all()
+    )
+    messages.reverse()
+
+    turns: list[dict[str, str]] = []
+    pending_question: str | None = None
+    for message in messages:
+        if message.role == 'user':
+            pending_question = message.content
+        elif pending_question is not None:
+            turns.append({
+                'question': pending_question,
+                'answer': message.content,
+            })
+            pending_question = None
+    return turns[-6:]
+
+
+def _create_chat_bot(conversation: ChatConversation) -> AgenticBot:
+    if not rag_manager:
+        raise RuntimeError(
+            'RAG system not available. Please ensure vector database is initialized.'
         )
-        
-        # Cache the bot instance
-        active_bots[transcript_id] = bot
-        app.logger.info(f"Bot created and cached for transcript {transcript_id}")
-        
-        return bot
-        
-    except Exception as e:
-        app.logger.error(f"Failed to create bot for transcript {transcript_id}: {e}", exc_info=True)
-        raise RuntimeError(f"Failed to create chatbot: {str(e)}") from e
+    if not mistral_service:
+        raise RuntimeError('Mistral service not available; configure MISTRAL_API_KEY')
+
+    bot = AgenticBot(
+        rag_manager=rag_manager,
+        transcript_id=conversation.analysis_report.transcript_id,
+        mistral_service=mistral_service,
+        staan_api_key=os.environ.get("STAAN_API_KEY"),
+        user_id=str(current_user.user_id),
+    )
+    bot.set_conversation_history(_conversation_turns(conversation.conversation_id))
+    return bot
+
+
+def _conversation_json(conversation: ChatConversation) -> dict[str, Any]:
+    return {
+        'conversation_id': conversation.conversation_id,
+        'title': conversation.title,
+        'created_at': conversation.created_at.isoformat(),
+        'updated_at': conversation.updated_at.isoformat(),
+    }
+
+
+def _save_user_chat_message(conversation: ChatConversation, content: str) -> None:
+    db.session.add(ChatMessage(
+        conversation_id=conversation.conversation_id,
+        role='user',
+        content=content,
+    ))
+    if conversation.title == 'New conversation':
+        title = ' '.join(content.split())
+        conversation.title = title[:117].rstrip() + '...' if len(title) > 120 else title
+    conversation.updated_at = datetime.now()
+    db.session.commit()
+
+
+def _save_assistant_chat_message(conversation: ChatConversation, content: str) -> None:
+    db.session.add(ChatMessage(
+        conversation_id=conversation.conversation_id,
+        role='assistant',
+        content=content,
+    ))
+    conversation.updated_at = datetime.now()
+    db.session.commit()
+
+
+@app.route('/api/v1/reports/<int:report_id>/chat/conversations', methods=['GET'])
+@login_required
+@limiter.limit("60 per minute")
+def list_chat_conversations(report_id: int):
+    report = AnalysisReport.query.filter_by(
+        report_id=report_id,
+        user_id=current_user.user_id,
+    ).first()
+    if not report:
+        return jsonify({'error': 'Analysis report not found'}), 404
+
+    conversations = (
+        ChatConversation.query
+        .filter_by(report_id=report_id)
+        .order_by(ChatConversation.updated_at.desc(), ChatConversation.conversation_id.desc())
+        .all()
+    )
+    return jsonify({
+        'conversations': [_conversation_json(conversation) for conversation in conversations]
+    })
+
+
+@app.route('/api/v1/reports/<int:report_id>/chat/conversations', methods=['POST'])
+@login_required
+@limiter.limit("30 per hour")
+def create_chat_conversation(report_id: int):
+    report = AnalysisReport.query.filter_by(
+        report_id=report_id,
+        user_id=current_user.user_id,
+    ).first()
+    if not report:
+        return jsonify({'error': 'Analysis report not found'}), 404
+
+    conversation = ChatConversation(report_id=report.report_id)
+    db.session.add(conversation)
+    try:
+        db.session.commit()
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(f"Failed to create conversation for report {report_id}: {error}", exc_info=True)
+        return jsonify({'error': 'Failed to create conversation'}), 500
+
+    return jsonify({'conversation': _conversation_json(conversation)}), 201
+
+
+@app.route('/api/v1/chat/conversations/<int:conversation_id>', methods=['GET'])
+@login_required
+@limiter.limit("60 per minute")
+def get_chat_conversation(conversation_id: int):
+    conversation = _get_owned_chat_conversation(conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Conversation not found'}), 404
+
+    messages = ChatMessage.query.filter_by(
+        conversation_id=conversation_id,
+    ).order_by(ChatMessage.message_id.asc()).all()
+    return jsonify({
+        'conversation': _conversation_json(conversation),
+        'messages': [
+            {
+                'role': message.role,
+                'content': message.content,
+                'created_at': message.created_at.isoformat(),
+            }
+            for message in messages
+        ],
+    })
+
 
 @app.route('/api/v1/chat', methods=['POST'])
 @login_required
 @limiter.limit("20 per minute")
 def chat_with_bot():
-    """Chat with an earnings call transcript using the agentic bot"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'A JSON request body is required'}), 400
+
+    conversation_id = data.get('conversation_id')
+    message = data.get('message')
+    if not isinstance(conversation_id, int) or not isinstance(message, str) or not message.strip():
+        return jsonify({'error': 'A conversation_id and non-empty message are required'}), 400
+
+    conversation = _get_owned_chat_conversation(conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Conversation not found'}), 404
+
     try:
-        data = request.get_json()
-        transcript_id = data.get('transcript_id')
-        message = data.get('message', '').strip()
-        
-        app.logger.info(f"Chat request received - transcript_id: {transcript_id}, message length: {len(message) if message else 0}")
-        
-        if not transcript_id or not message:
-            app.logger.warning(f"Invalid request - transcript_id: {transcript_id}, message: {bool(message)}")
-            return jsonify({'error': 'Missing transcript_id or message'}), 400
-        
-        # Verify transcript exists
-        transcript = data_manager.get_transcript_by_id(transcript_id)
-        if not transcript:
-            app.logger.warning(f"Transcript not found: {transcript_id}")
-            return jsonify({'error': 'Transcript not found'}), 404
-        
-        # Check if RAG manager is available
-        if not rag_manager:
-            app.logger.error("RAG Manager not initialized")
-            return jsonify({'error': 'RAG system not available. Please ensure vector database is initialized.'}), 503
-        
-        app.logger.info(f"Processing chat for transcript {transcript_id}: {message[:50]}...")
-        
-        # Get or create bot for this transcript
-        try:
-            bot = _get_or_create_bot(transcript_id)
-            app.logger.info(f"Bot acquired for transcript {transcript_id}")
-        except Exception as bot_error:
-            app.logger.error(f"Failed to create bot for transcript {transcript_id}: {bot_error}", exc_info=True)
-            return jsonify({'error': f'Failed to initialize chatbot: {str(bot_error)}'}), 500
-        
-        # Get response from bot
-        try:
-            response = bot.invoke(message)
-            app.logger.info(f"Chat response generated for transcript {transcript_id}: {len(response)} chars")
-        except Exception as invoke_error:
-            app.logger.error(f"Bot invoke failed for transcript {transcript_id}: {invoke_error}", exc_info=True)
-            return jsonify({'error': f'Failed to generate response: {str(invoke_error)}'}), 500
-        
-        return jsonify({
-            'response': response,
-            'transcript_id': transcript_id
-        })
-        
-    except Exception as e:
-        app.logger.error(f"Unexpected chat error: {e}", exc_info=True)
-        return jsonify({'error': f'Internal server error: {str(e)}'}), 500
+        bot = _create_chat_bot(conversation)
+    except RuntimeError as error:
+        app.logger.error(f"Chatbot unavailable for conversation {conversation_id}: {error}")
+        return jsonify({'error': str(error)}), 503
+    except Exception as error:
+        app.logger.error(f"Failed to initialize conversation {conversation_id}: {error}", exc_info=True)
+        return jsonify({'error': 'Failed to initialize chatbot'}), 500
+
+    user_message = message.strip()
+    try:
+        _save_user_chat_message(conversation, user_message)
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(f"Failed to save user message for conversation {conversation_id}: {error}", exc_info=True)
+        return jsonify({'error': 'Failed to save message'}), 500
+
+    try:
+        response_text = bot.invoke(user_message)
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(f"Chat response failed for conversation {conversation_id}: {error}", exc_info=True)
+        return jsonify({'error': 'Failed to generate response'}), 500
+
+    try:
+        _save_assistant_chat_message(conversation, response_text)
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(f"Failed to save assistant response for conversation {conversation_id}: {error}", exc_info=True)
+        return jsonify({'error': 'Failed to save response'}), 500
+
+    return jsonify({
+        'response': response_text,
+        'conversation_id': conversation_id,
+    })
+
 
 @app.route('/api/v1/transcripts/<int:transcript_id>/chat/stream', methods=['POST'])
 @login_required
 @limiter.limit("30 per hour")
-def stream_chat_with_transcript(transcript_id):
-    """Stream chat responses (for real-time UI)"""
-    app.logger.debug(f"Stream chat requested for transcript {transcript_id} by {current_user.username}")
-    transcript = data_manager.get_transcript_by_id(transcript_id)
-    if not transcript:
-        app.logger.warning(f"Transcript not found for stream chat: {transcript_id}")
-        return jsonify({"error": "Transcript not found"}), 404
-    
-    data = request.get_json()
-    user_message = data.get('message', '').strip()
-    
-    if not user_message:
-        return jsonify({"error": "Message is required"}), 400
-    
-    def generate():
-        try:
-            bot = _get_or_create_bot(transcript_id)
-            for chunk in bot.stream(user_message):
-                yield f"data: {chunk}\n\n"
-            app.logger.info(f"Stream chat completed for transcript {transcript_id}")
-        except Exception as e:
-            app.logger.error(f"Stream chat error for transcript {transcript_id}: {e}")
-            yield f"data: Error: {str(e)}\n\n"
-    
-    return Response(generate(), mimetype='text/event-stream')
+def stream_chat_with_transcript(transcript_id: int):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'A JSON request body is required'}), 400
 
-@app.route('/api/v1/chat/history/<int:transcript_id>', methods=['GET'])
+    conversation_id = data.get('conversation_id')
+    user_message = data.get('message')
+    if not isinstance(conversation_id, int) or not isinstance(user_message, str) or not user_message.strip():
+        return jsonify({'error': 'A conversation_id and non-empty message are required'}), 400
+
+    conversation = _get_owned_chat_conversation(conversation_id)
+    if (
+        not conversation
+        or conversation.analysis_report.transcript_id != transcript_id
+    ):
+        return jsonify({'error': 'Conversation not found'}), 404
+
+    try:
+        bot = _create_chat_bot(conversation)
+    except RuntimeError as error:
+        app.logger.error(f"Chatbot unavailable for conversation {conversation_id}: {error}")
+        return jsonify({'error': str(error)}), 503
+    except Exception as error:
+        app.logger.error(f"Failed to initialize conversation {conversation_id}: {error}", exc_info=True)
+        return jsonify({'error': 'Failed to initialize chatbot'}), 500
+
+    user_message = user_message.strip()
+    try:
+        _save_user_chat_message(conversation, user_message)
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(f"Failed to save user message for conversation {conversation_id}: {error}", exc_info=True)
+        return jsonify({'error': 'Failed to save message'}), 500
+
+    try:
+        response_text = bot.stream(user_message)
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(f"Stream response failed for conversation {conversation_id}: {error}", exc_info=True)
+        return jsonify({'error': 'Failed to generate response'}), 500
+
+    try:
+        _save_assistant_chat_message(conversation, response_text)
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(f"Failed to save assistant response for conversation {conversation_id}: {error}", exc_info=True)
+        return jsonify({'error': 'Failed to save response'}), 500
+
+    return Response(f"data: {response_text}\n\n", mimetype='text/event-stream')
+
+
+@app.route('/api/v1/chat/conversations/<int:conversation_id>/export', methods=['GET'])
 @login_required
 @limiter.limit("30 per minute")
-def get_chat_history(transcript_id):
-    """Download conversation history for a transcript as JSON"""
-    try:
-        # Verify transcript exists and user has access
-        transcript = data_manager.get_transcript_by_id(transcript_id)
-        if not transcript:
-            app.logger.warning(f"Transcript not found for history download: {transcript_id}")
-            return jsonify({'error': 'Transcript not found'}), 404
-        
-        # Get conversation history
-        if transcript_id not in active_bots:
-            app.logger.info(f"No conversation history found for transcript {transcript_id}")
-            return jsonify({'history': [], 'message': 'No conversation history found'}), 200
-        
-        bot = active_bots[transcript_id]
-        history = bot.get_conversation_history()
-        
-        # Prepare download data
-        download_data = {
-            'transcript_id': transcript_id,
-            'company': {
-                'name': transcript.company.company_name if transcript.company else transcript.ticker_symbol,
-                'ticker': transcript.ticker_symbol,
-            },
-            'fiscal_info': {
-                'year': transcript.fiscal_year,
-                'quarter': transcript.fiscal_quarter,
-                'call_date': transcript.call_date.isoformat() if transcript.call_date else None,
-            },
-            'conversation': {
-                'total_turns': len(history),
-                'export_date': datetime.now(timezone.utc).isoformat(),
-                'user_id': current_user.user_id,
-                'username': current_user.username,
-                'turns': history
-            }
-        }
-        
-        # Create filename
-        company_name = transcript.company.company_name if transcript.company else transcript.ticker_symbol
-        filename = f"{company_name.replace(' ', '_')}_Q{transcript.fiscal_quarter}_{transcript.fiscal_year}_Conversation.json"
-        
-        app.logger.info(f"Chat history downloaded for transcript {transcript_id}: {len(history)} turns by {current_user.username}")
-        
-        # Return as downloadable JSON
-        response = jsonify(download_data)
-        response.headers['Content-Disposition'] = f'attachment; filename={filename}'
-        response.headers['Content-Type'] = 'application/json'
-        
-        return response
-        
-    except Exception as e:
-        app.logger.error(f"Failed to download chat history for transcript {transcript_id}: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+def export_chat_conversation(conversation_id: int):
+    conversation = _get_owned_chat_conversation(conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Conversation not found'}), 404
+
+    report = conversation.analysis_report
+    transcript = report.transcript
+    messages = ChatMessage.query.filter_by(
+        conversation_id=conversation_id,
+    ).order_by(ChatMessage.message_id.asc()).all()
+    download_data = {
+        'report_id': report.report_id,
+        'transcript_id': transcript.transcript_id,
+        'company': {
+            'name': transcript.company.company_name if transcript.company else transcript.ticker_symbol,
+            'ticker': transcript.ticker_symbol,
+        },
+        'conversation': {
+            **_conversation_json(conversation),
+            'export_date': datetime.now(timezone.utc).isoformat(),
+            'messages': [
+                {
+                    'role': message.role,
+                    'content': message.content,
+                    'created_at': message.created_at.isoformat(),
+                }
+                for message in messages
+            ],
+        },
+    }
+
+    company = transcript.company.company_name if transcript.company else transcript.ticker_symbol
+    filename = secure_filename(f"{company}_conversation_{conversation_id}.json")
+    response = jsonify(download_data)
+    response.headers['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response.headers['Content-Type'] = 'application/json'
+    return response
 
 # -----------------------------------------------------
 # Error Handlers
@@ -1114,36 +1226,6 @@ def ratelimit_handler(e):
     if request.path.startswith('/api/'):
         return jsonify({"error": "Rate limit exceeded. Please try again later."}), 429
     return render_template('429.html'), 429
-
-# -----------------------------------------------------
-# Automatic cleanup of inactive bot sessions
-# -----------------------------------------------------
-
-def cleanup_inactive_bots():
-    """Background task to clean up inactive bot sessions"""
-    CLEANUP_INTERVAL = 3600  # 1 hour
-    MAX_IDLE_TIME = 7200  # 2 hours
-    
-    while True:
-        time.sleep(CLEANUP_INTERVAL)
-        try:
-            with app.app_context():
-                current_time = time.time()
-                bots_to_remove = []
-                
-                for transcript_id, bot in active_bots.items():
-                    pass
-                
-                app.logger.info(f"Bot cleanup task: {len(active_bots)} active sessions")
-                
-        except Exception as e:
-            app.logger.error(f"Bot cleanup task error: {e}")
-
-# Start cleanup thread
-if not app.debug:
-    cleanup_thread = Thread(target=cleanup_inactive_bots, daemon=True)
-    cleanup_thread.start()
-    app.logger.info("Bot cleanup thread started")
 
 # -----------------------------------------------------
 # Application Startup

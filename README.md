@@ -35,6 +35,7 @@ Running an AI Analysis
 > - Once a transcript is acquired, enter its Transcript ID into the "Analyze Transcript" form.
 > - The app will then send the transcript to Mistral and save its analysis as a report.
 > - Analysis reports are stored per user and can be viewed or deleted from the dashboard.
+> - Each report has its own persistent chatbot conversations. The report chat lists previous conversations, and replies use up to the six most recent completed exchanges in the selected conversation as context.
 
 ## Project Status
 
@@ -55,9 +56,11 @@ The API provides comprehensive endpoints for:
 
 - `POST /api/v1/transcripts/fetch` - Fetch new transcript
 - `POST /api/v1/analysis/run` - Run AI analysis
-- `POST /api/v1/chat` - Chat with AI assistant (20 req/min)
-- `GET /api/v1/chat/history/{id}` - Download conversation history
-- `POST /api/v1/chat/clear/{id}` - Clear conversation (10 req/hour)
+- `GET /api/v1/reports/{report_id}/chat/conversations` - List conversations for an analysis report
+- `POST /api/v1/reports/{report_id}/chat/conversations` - Create a conversation for an analysis report
+- `GET /api/v1/chat/conversations/{conversation_id}` - Load a conversation and its messages
+- `POST /api/v1/chat` - Send a message (`conversation_id` and `message` required; 20 req/min)
+- `GET /api/v1/chat/conversations/{conversation_id}/export` - Download a conversation as JSON
 
 All endpoints require authentication except `/login` and `/register`.
 
@@ -70,8 +73,8 @@ All endpoints require authentication except `/login` and `/register`.
 ✅ Log and API limits
 ✅ API Docs
 ✅ LangFuse integration
+✅ Persistent chatbot conversations
 
--> Saving ChatBot Conversations
 -> Moving web search agent tool to staan
 
 ## Acknowledgements

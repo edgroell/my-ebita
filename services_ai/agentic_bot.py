@@ -203,9 +203,10 @@ class AgenticBot:
             return ""
         
         context_parts = ["Previous conversation:"]
-        for i, turn in enumerate(self.conversation_history[-2:], 1):
-            context_parts.append(f"\nQ{i}: {turn.question}")
-            answer = turn.answer[:150] + "..." if len(turn.answer) > 150 else turn.answer
+        for i, turn in enumerate(self.conversation_history[-6:], 1):
+            question = turn.question[:500] + "..." if len(turn.question) > 500 else turn.question
+            answer = turn.answer[:500] + "..." if len(turn.answer) > 500 else turn.answer
+            context_parts.append(f"\nQ{i}: {question}")
             context_parts.append(f"A{i}: {answer}")
         
         return "\n".join(context_parts) + "\n\nCurrent question:"
@@ -534,6 +535,13 @@ class AgenticBot:
     def get_conversation_history(self) -> List[Dict[str, str]]:
         """Get conversation history as list of dicts"""
         return [{"question": turn.question, "answer": turn.answer} for turn in self.conversation_history]
+
+    def set_conversation_history(self, history: List[Dict[str, str]]) -> None:
+        """Restore persisted conversation turns before answering a new question."""
+        self.conversation_history = [
+            ConversationTurn(question=turn["question"], answer=turn["answer"])
+            for turn in history
+        ]
 
     def clear_conversation_history(self):
         """Clear conversation history"""

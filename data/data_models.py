@@ -1,7 +1,7 @@
 # Data models for the application
 
 from flask_sqlalchemy import SQLAlchemy  # type: ignore[import-not-found]
-from sqlalchemy import UniqueConstraint  # type: ignore[import-not-found]
+from sqlalchemy import CheckConstraint, UniqueConstraint  # type: ignore[import-not-found]
 from datetime import datetime
 from flask_login import UserMixin  # type: ignore[import-not-found]
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -111,6 +111,12 @@ class AnalysisReport(db.Model):
         back_populates='analysis_reports',
         lazy=True
     )
+    chat_conversations = db.relationship(
+        'ChatConversation',
+        back_populates='analysis_report',
+        cascade='all, delete-orphan',
+        lazy=True,
+    )
 
     # enforce uniqueness: one analysis report per user/transcript/date
     __table_args__ = (UniqueConstraint('user_id', 'transcript_id', 'analysis_date',
@@ -118,3 +124,62 @@ class AnalysisReport(db.Model):
 
     def __repr__(self):
         return f"<AnalysisReport {self.report_id} on Transcript {self.transcript_id} for User {self.user_id} ({self.analysis_date.isoformat()})>"
+
+
+class ChatConversation(db.Model):
+    """A persistent chatbot conversation belonging to one analysis report."""
+    __tablename__ = 'chat_conversations'
+
+    conversation_id = db.Column(db.Integer, primary_key=True)
+    report_id = db.Column(
+        db.Integer,
+        db.ForeignKey('analysis_reports.report_id', ondelete='CASCADE'),
+        nullable=False,
+        index=True,
+    )
+    title = db.Column(db.String(120), nullable=False, default='New conversation')
+    created_at = db.Column(db.DateTime, nullable=False, default=get_current_datetime)
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=get_current_datetime,
+        onupdate=get_current_datetime,
+    )
+
+    analysis_report = db.relationship(
+        'AnalysisReport',
+        back_populates='chat_conversations',
+        lazy=True,
+    )
+    messages = db.relationship(
+        'ChatMessage',
+        back_populates='conversation',
+        cascade='all, delete-orphan',
+        order_by='ChatMessage.message_id',
+        lazy=True,
+    )
+
+
+class ChatMessage(db.Model):
+    """A single user or assistant message in a persistent conversation."""
+    __tablename__ = 'chat_messages'
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name='ck_chat_messages_role'),
+    )
+
+    message_id = db.Column(db.Integer, primary_key=True)
+    conversation_id = db.Column(
+        db.Integer,
+        db.ForeignKey('chat_conversations.conversation_id', ondelete='CASCADE'),
+        nullable=False,
+        index=True,
+    )
+    role = db.Column(db.String(16), nullable=False)
+    content = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=get_current_datetime)
+
+    conversation = db.relationship(
+        'ChatConversation',
+        back_populates='messages',
+        lazy=True,
+    )

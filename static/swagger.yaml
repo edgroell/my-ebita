@@ -535,8 +535,8 @@ paths:
   /api/v1/chat:
     post:
       tags: [Chat]
-      summary: Send a message about a transcript
-      operationId: chatWithTranscript
+      summary: Send a message in a persistent conversation
+      operationId: sendChatMessage
       security:
         - cookieAuth: []
       requestBody:
@@ -575,9 +575,8 @@ paths:
       summary: Stream a chat response
       operationId: streamChat
       description: |
-        Returns server-sent events. Each event is a `data:` line followed by a
-        blank line. Stream-time errors are sent as event data after the HTTP
-        response has started.
+        Returns the completed response as one server-sent event. The user and
+        assistant messages are saved to the supplied conversation.
       security:
         - cookieAuth: []
       parameters:
@@ -588,15 +587,18 @@ paths:
           application/json:
             schema:
               type: object
-              required: [message]
+              required: [conversation_id, message]
               properties:
+                conversation_id:
+                  type: integer
+                  minimum: 1
                 message:
                   type: string
                   minLength: 1
                   example: What were the main revenue drivers?
       responses:
         '200':
-          description: Server-sent response chunks
+          description: Server-sent response event
           content:
             text/event-stream:
               schema:
@@ -611,37 +613,103 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
-  /api/v1/chat/history/{transcript_id}:
+  /api/v1/reports/{report_id}/chat/conversations:
     get:
       tags: [Chat]
-      summary: Download conversation history
-      operationId: getChatHistory
+      summary: List conversations for an analysis report
+      operationId: listChatConversations
       security:
         - cookieAuth: []
       parameters:
-        - $ref: '#/components/parameters/TranscriptId'
+        - $ref: '#/components/parameters/ReportId'
       responses:
         '200':
-          description: Conversation history or an empty-history response
-          headers:
-            Content-Disposition:
-              description: Present when a conversation export is available
-              schema:
-                type: string
+          description: Conversations ordered by most recently updated
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: '#/components/schemas/ConversationHistory'
-                  - $ref: '#/components/schemas/EmptyConversationHistory'
+                $ref: '#/components/schemas/ConversationList'
         '302':
           $ref: '#/components/responses/LoginRequired'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
-        '500':
-          $ref: '#/components/responses/ServerError'
+    post:
+      tags: [Chat]
+      summary: Create a conversation for an analysis report
+      operationId: createChatConversation
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+      responses:
+        '201':
+          description: Created conversation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversation]
+                properties:
+                  conversation:
+                    $ref: '#/components/schemas/ConversationSummary'
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/chat/conversations/{conversation_id}:
+    get:
+      tags: [Chat]
+      summary: Load a conversation and its messages
+      operationId: getChatConversation
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      responses:
+        '200':
+          description: Conversation with ordered messages
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationDetail'
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/chat/conversations/{conversation_id}/export:
+    get:
+      tags: [Chat]
+      summary: Download a conversation as JSON
+      operationId: exportChatConversation
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      responses:
+        '200':
+          description: Conversation export
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationExport'
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 
 components:
   securitySchemes:
@@ -661,6 +729,13 @@ components:
         minimum: 1
     ReportId:
       name: report_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    ConversationId:
+      name: conversation_id
       in: path
       required: true
       schema:
@@ -1016,12 +1091,11 @@ components:
 
     ChatRequest:
       type: object
-      required: [transcript_id, message]
+      required: [conversation_id, message]
       properties:
-        transcript_id:
+        conversation_id:
           type: integer
           minimum: 1
-          example: 123
         message:
           type: string
           minLength: 1
@@ -1029,17 +1103,67 @@ components:
 
     ChatResponse:
       type: object
-      required: [response, transcript_id]
+      required: [response, conversation_id]
       properties:
         response:
           type: string
-        transcript_id:
+        conversation_id:
           type: integer
 
-    ConversationHistory:
+    ConversationSummary:
       type: object
-      required: [transcript_id, company, fiscal_info, conversation]
+      required: [conversation_id, title, created_at, updated_at]
       properties:
+        conversation_id:
+          type: integer
+        title:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ConversationList:
+      type: object
+      required: [conversations]
+      properties:
+        conversations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConversationSummary'
+
+    ConversationMessage:
+      type: object
+      required: [role, content, created_at]
+      properties:
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    ConversationDetail:
+      type: object
+      required: [conversation, messages]
+      properties:
+        conversation:
+          $ref: '#/components/schemas/ConversationSummary'
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConversationMessage'
+
+    ConversationExport:
+      type: object
+      required: [report_id, transcript_id, company, conversation]
+      properties:
+        report_id:
+          type: integer
         transcript_id:
           type: integer
         company:
@@ -1050,46 +1174,16 @@ components:
               type: string
             ticker:
               type: string
-        fiscal_info:
-          type: object
-          required: [year, quarter, call_date]
-          properties:
-            year:
-              type: integer
-            quarter:
-              type: integer
-            call_date:
-              type: string
-              format: date-time
-              nullable: true
         conversation:
-          type: object
-          required: [total_turns, export_date, user_id, username, turns]
-          properties:
-            total_turns:
-              type: integer
-            export_date:
-              type: string
-              format: date-time
-            user_id:
-              type: integer
-            username:
-              type: string
-            turns:
-              type: array
-              items:
-                type: object
-                additionalProperties: true
-
-    EmptyConversationHistory:
-      type: object
-      required: [history, message]
-      properties:
-        history:
-          type: array
-          items:
-            type: object
-            additionalProperties: true
-        message:
-          type: string
-          example: No conversation history found
+          allOf:
+            - $ref: '#/components/schemas/ConversationSummary'
+            - type: object
+              required: [export_date, messages]
+              properties:
+                export_date:
+                  type: string
+                  format: date-time
+                messages:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ConversationMessage'
