@@ -241,6 +241,8 @@
     </div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/marked@15.0.7/lib/marked.umd.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
 <script>
     const transcriptId = parseInt('{{ report.transcript.transcript_id }}');
     
@@ -346,61 +348,16 @@
         }
     }
 
-    // Format text with proper line breaks and styling
     function formatMessage(text) {
-        // First, handle escaped newlines (\\n) which appear as literal \n in the text
-        text = text.replace(/\\n\\n/g, '\n\n');
-        text = text.replace(/\\n/g, '\n');
-        
-        // Split into paragraphs (double line breaks)
-        const paragraphs = text.split(/\n\n+/);
-        
-        let formatted = '';
-        
-        paragraphs.forEach((para, index) => {
-            if (!para.trim()) return;
-            
-            // Check if paragraph contains bullet points
-            const lines = para.split('\n');
-            const hasBullets = lines.some(line => line.trim().match(/^[-•*]\s/));
-            
-            if (hasBullets) {
-                // Format as list
-                formatted += '<ul class="list-disc ml-4 mb-3 space-y-1">';
-                lines.forEach(line => {
-                    const trimmed = line.trim();
-                    if (trimmed.match(/^[-•*]\s/)) {
-                        const content = trimmed.replace(/^[-•*]\s+/, '');
-                        formatted += `<li class="text-gray-800">${formatInline(content)}</li>`;
-                    } else if (trimmed) {
-                        formatted += `<li class="text-gray-800">${formatInline(trimmed)}</li>`;
-                    }
-                });
-                formatted += '</ul>';
-            } else {
-                // Regular paragraph with line breaks
-                const formattedLines = lines
-                    .filter(line => line.trim())
-                    .map(line => formatInline(line.trim()))
-                    .join('<br>');
-                formatted += `<p class="mb-3 leading-relaxed">${formattedLines}</p>`;
-            }
+        const normalizedText = text.replace(/\\n/g, '\n');
+        const renderedMarkdown = marked.parse(normalizedText, {
+            gfm: true,
+            breaks: true
         });
-        
-        return formatted || '<p class="mb-3">No response</p>';
-    }
-    
-    // Format inline elements (bold, headers, etc.)
-    function formatInline(text) {
-        // Bold text between **
-        text = text.replace(/\*\*(.+?)\*\*/g, '<strong class="font-semibold text-gray-900">$1</strong>');
-        
-        // Headers (text ending with :)
-        if (text.match(/^.+:$/)) {
-            text = `<strong class="font-semibold text-gray-900">${text}</strong>`;
-        }
-        
-        return text;
+        const content = document.createElement('div');
+        content.className = 'chat-markdown';
+        content.innerHTML = DOMPurify.sanitize(renderedMarkdown);
+        return content;
     }
 
     // Add message to chat
@@ -423,9 +380,12 @@
         
         // Format content for bot messages, keep plain for user messages
         if (isUser) {
-            bubble.innerHTML = `<p class="leading-relaxed">${content.replace(/\n/g, '<br>')}</p>`;
+            const paragraph = document.createElement('p');
+            paragraph.className = 'leading-relaxed whitespace-pre-wrap';
+            paragraph.textContent = content;
+            bubble.appendChild(paragraph);
         } else {
-            bubble.innerHTML = formatMessage(content);
+            bubble.appendChild(formatMessage(content));
         }
         
         messageDiv.appendChild(bubble);
