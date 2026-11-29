@@ -60,6 +60,7 @@ class ChatPersistenceTests(unittest.TestCase):
 
         stored = db.session.get(ChatConversation, conversation_id)
         self.assertEqual(stored.analysis_report.report_id, self.report_id)
+        self.assertEqual(stored.search_scope, "current_transcript")
         self.assertEqual(
             [(message.role, message.content) for message in stored.messages],
             [

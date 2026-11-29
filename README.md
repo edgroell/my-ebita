@@ -36,6 +36,7 @@ Running an AI Analysis
 > - The app will then send the transcript to Mistral and save its analysis as a report.
 > - Analysis reports are stored per user and can be viewed or deleted from the dashboard.
 > - Each report has its own persistent chatbot conversations. The report chat lists previous conversations, and replies use up to the six most recent completed exchanges in the selected conversation as context.
+> - Conversation search defaults to the current report. When "My transcripts" is enabled, the agent can search the user's other transcripts for cross-call comparisons.
 
 ## Project Status
 
@@ -59,6 +60,7 @@ The API provides comprehensive endpoints for:
 - `GET /api/v1/reports/{report_id}/chat/conversations` - List conversations for an analysis report
 - `POST /api/v1/reports/{report_id}/chat/conversations` - Create a conversation for an analysis report
 - `GET /api/v1/chat/conversations/{conversation_id}` - Load a conversation and its messages
+- `PATCH /api/v1/chat/conversations/{conversation_id}` - Set the conversation's search scope
 - `POST /api/v1/chat` - Send a message (`conversation_id` and `message` required; 20 req/min)
 - `GET /api/v1/chat/conversations/{conversation_id}/export` - Download a conversation as JSON
 

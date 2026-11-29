@@ -904,6 +904,7 @@ def _get_owned_chat_conversation(conversation_id: int) -> ChatConversation | Non
     if (
         conversation is None
         or conversation.analysis_report.user_id != current_user.user_id
+        or conversation.analysis_report.transcript.user_id != current_user.user_id
     ):
         return None
     return conversation
@@ -941,12 +942,20 @@ def _create_chat_bot(conversation: ChatConversation) -> AgenticBot:
     if not mistral_service:
         raise RuntimeError('Mistral service not available; configure MISTRAL_API_KEY')
 
+    owned_transcript_ids = [
+        row[0]
+        for row in EarningsCallTranscript.query.with_entities(
+            EarningsCallTranscript.transcript_id
+        ).filter_by(user_id=current_user.user_id).all()
+    ]
     bot = AgenticBot(
         rag_manager=rag_manager,
         transcript_id=conversation.analysis_report.transcript_id,
         mistral_service=mistral_service,
         staan_api_key=os.environ.get("STAAN_API_KEY"),
         user_id=str(current_user.user_id),
+        search_scope=conversation.search_scope,
+        allowed_transcript_ids=owned_transcript_ids,
     )
     bot.set_conversation_history(_conversation_turns(conversation.conversation_id))
     return bot
@@ -956,6 +965,7 @@ def _conversation_json(conversation: ChatConversation) -> dict[str, Any]:
     return {
         'conversation_id': conversation.conversation_id,
         'title': conversation.title,
+        'search_scope': conversation.search_scope,
         'created_at': conversation.created_at.isoformat(),
         'updated_at': conversation.updated_at.isoformat(),
     }
@@ -992,7 +1002,7 @@ def list_chat_conversations(report_id: int):
         report_id=report_id,
         user_id=current_user.user_id,
     ).first()
-    if not report:
+    if not report or report.transcript.user_id != current_user.user_id:
         return jsonify({'error': 'Analysis report not found'}), 404
 
     conversations = (
@@ -1014,7 +1024,7 @@ def create_chat_conversation(report_id: int):
         report_id=report_id,
         user_id=current_user.user_id,
     ).first()
-    if not report:
+    if not report or report.transcript.user_id != current_user.user_id:
         return jsonify({'error': 'Analysis report not found'}), 404
 
     conversation = ChatConversation(report_id=report.report_id)
@@ -1051,6 +1061,36 @@ def get_chat_conversation(conversation_id: int):
             for message in messages
         ],
     })
+
+
+@app.route('/api/v1/chat/conversations/<int:conversation_id>', methods=['PATCH'])
+@login_required
+@limiter.limit("30 per minute")
+def update_chat_conversation(conversation_id: int):
+    conversation = _get_owned_chat_conversation(conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Conversation not found'}), 404
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'A JSON request body is required'}), 400
+
+    search_scope = data.get('search_scope')
+    if search_scope not in {'current_transcript', 'my_transcripts'}:
+        return jsonify({
+            'error': "search_scope must be 'current_transcript' or 'my_transcripts'"
+        }), 400
+
+    conversation.search_scope = search_scope
+    conversation.updated_at = datetime.now()
+    try:
+        db.session.commit()
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(f"Failed to update conversation {conversation_id}: {error}", exc_info=True)
+        return jsonify({'error': 'Failed to update conversation'}), 500
+
+    return jsonify({'conversation': _conversation_json(conversation)})
 
 
 @app.route('/api/v1/chat', methods=['POST'])
@@ -1244,6 +1284,17 @@ if __name__ == '__main__':
                     connection.execute(
                         text("ALTER TABLE analysis_reports ADD COLUMN mistral_analysis_json JSON")
                     )
+            conversation_columns = {
+                column["name"]
+                for column in inspect(db.engine).get_columns("chat_conversations")
+            }
+            if "search_scope" not in conversation_columns:
+                with db.engine.begin() as connection:
+                    connection.execute(text(
+                        "ALTER TABLE chat_conversations "
+                        "ADD COLUMN search_scope VARCHAR(32) "
+                        "NOT NULL DEFAULT 'current_transcript'"
+                    ))
             app.logger.info("Database initialized")
             
             # Create test user

@@ -129,6 +129,12 @@ class AnalysisReport(db.Model):
 class ChatConversation(db.Model):
     """A persistent chatbot conversation belonging to one analysis report."""
     __tablename__ = 'chat_conversations'
+    __table_args__ = (
+        CheckConstraint(
+            "search_scope IN ('current_transcript', 'my_transcripts')",
+            name='ck_chat_conversations_search_scope',
+        ),
+    )
 
     conversation_id = db.Column(db.Integer, primary_key=True)
     report_id = db.Column(
@@ -138,6 +144,12 @@ class ChatConversation(db.Model):
         index=True,
     )
     title = db.Column(db.String(120), nullable=False, default='New conversation')
+    search_scope = db.Column(
+        db.String(32),
+        nullable=False,
+        default='current_transcript',
+        server_default='current_transcript',
+    )
     created_at = db.Column(db.DateTime, nullable=False, default=get_current_datetime)
     updated_at = db.Column(
         db.DateTime,

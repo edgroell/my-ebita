@@ -2,7 +2,7 @@
 
 from dotenv import load_dotenv  # type: ignore[reportMissingImports]
 import os
-from typing import List, Dict
+from typing import List, Dict, Literal
 import asyncio
 import requests  # type: ignore[reportMissingModuleSource]
 from datetime import datetime
@@ -29,6 +29,9 @@ class ConversationTurn(BaseModel):
     answer: str
 
 
+SearchScope = Literal["current_transcript", "my_transcripts"]
+
+
 class AgenticBot:
     """
     Agent using pydantic_ai with conversation history.
@@ -45,11 +48,17 @@ class AgenticBot:
         mistral_service: MistralService,
         staan_api_key: str | None = None,
         user_id: str | None = None,
+        search_scope: SearchScope = "current_transcript",
+        allowed_transcript_ids: list[int] | None = None,
     ):
         self.rag = rag_manager
         self.transcript_id = transcript_id
         self.user_id = user_id
         self.mistral_service = mistral_service
+        self.search_scope = search_scope
+        self.allowed_transcript_ids = sorted(
+            set(allowed_transcript_ids or []) | {transcript_id}
+        )
         
         # Conversation history
         self.conversation_history: List[ConversationTurn] = []
@@ -88,9 +97,24 @@ class AgenticBot:
         )
 
         # Build the pydantic_ai Agent using the shared Mistral client.
+        if self.search_scope == "my_transcripts":
+            transcript_scope_instructions = (
+                "- You may search either the current report transcript or all of this user's transcripts.\n"
+                "- Choose my_transcripts only when the user asks for comparisons across calls or broader historical context.\n"
+                "- Otherwise choose current_transcript. Cite ticker and quarter/year from source labels when comparing calls; never invent sources.\n"
+            )
+        else:
+            transcript_scope_instructions = (
+                "- Search only the current report transcript by choosing current_transcript.\n"
+                "- Cross-transcript search is not enabled for this conversation.\n"
+            )
+
         if self._staan_api_key:
             default_prompt = (
                 f"You are a financial analysis assistant for earnings call transcript {transcript_id}.\n\n"
+                "TRANSCRIPT SEARCH SCOPE:\n"
+                f"{transcript_scope_instructions}\n"
+                "The search_transcript tool requires a scope of current_transcript or my_transcripts.\n\n"
                 "CRITICAL TOOL USAGE RULES (FOLLOW EXACTLY):\n\n"
                 "1. TRANSCRIPT QUESTIONS → Use 'search_transcript' tool ONCE:\n"
                 "   - Revenue, earnings, margins, guidance mentioned in the call\n"
@@ -119,8 +143,11 @@ class AgenticBot:
         else:
             default_prompt = (
                 f"You are a financial analysis assistant for earnings call transcript {transcript_id}.\n\n"
+                "TRANSCRIPT SEARCH SCOPE:\n"
+                f"{transcript_scope_instructions}\n"
+                "The search_transcript tool requires a scope of current_transcript or my_transcripts.\n\n"
                 "IMPORTANT LIMITATIONS:\n"
-                "- You can ONLY search the earnings call transcript using 'search_transcript' tool\n"
+                "- You can ONLY search transcript content using 'search_transcript' tool\n"
                 "- Web search is NOT available\n\n"
                 "TOOL USAGE RULES:\n"
                 "1. Use 'search_transcript' ONCE to find information in the earnings call\n"
@@ -147,20 +174,26 @@ class AgenticBot:
 
         # Register tools
         @self.agent.tool
-        def search_transcript(ctx: RunContext[object], query: str) -> str:
+        def search_transcript(
+            ctx: RunContext[object],
+            query: str,
+            scope: SearchScope = "current_transcript",
+        ) -> str:
             """
-            Search the earnings call transcript for information mentioned during the call.
+            Search transcript content within the selected permitted scope.
             
-            USE THIS FOR: Revenue, earnings, guidance, management comments, business updates.
+            USE THIS FOR: Revenue, earnings, guidance, management comments, business updates,
+            and comparisons across earnings calls when the user enabled that scope.
             DO NOT USE FOR: Current stock prices, recent news, market data.
             
             Args:
                 query: What to search for in the transcript
+                scope: Search only the current report transcript, or the user's transcripts
                 
             Returns:
                 Relevant excerpts from the earnings call transcript
             """
-            return self._rag_search_impl(query)
+            return self._rag_search_impl(query, scope)
         
         if self._staan_api_key:
             @self.agent.tool
@@ -213,7 +246,7 @@ class AgenticBot:
 
     # --- Tool Implementation Methods ---
     
-    def _rag_search_impl(self, query: str) -> str:
+    def _rag_search_impl(self, query: str, scope: SearchScope = "current_transcript") -> str:
         """RAG search implementation"""
         # Check if already called
         if self._tool_calls_this_query.get("search_transcript", 0) >= 1:
@@ -227,11 +260,27 @@ class AgenticBot:
             
             self._log_to_langfuse("rag_search", {
                 "query": query,
-                "transcript_id": self.transcript_id
+                "transcript_id": self.transcript_id,
+                "scope": scope,
             })
-            
-            docs = self.rag.retrieve_context(query, transcript_id=self.transcript_id)
-            ctx_text = self.rag.build_context_text(docs)
+
+            if scope == "my_transcripts":
+                if self.search_scope != "my_transcripts":
+                    return (
+                        "Cross-transcript search is not enabled for this conversation. "
+                        "Search the current report transcript only."
+                    )
+                docs = self.rag.retrieve_context(
+                    query,
+                    transcript_ids=self.allowed_transcript_ids,
+                )
+                ctx_text = self.rag.build_context_text(docs, include_source=True)
+            else:
+                docs = self.rag.retrieve_context(
+                    query,
+                    transcript_id=self.transcript_id,
+                )
+                ctx_text = self.rag.build_context_text(docs)
             
             MAX_CONTEXT_CHARS = 6000
             if len(ctx_text) > MAX_CONTEXT_CHARS:
@@ -247,16 +296,25 @@ class AgenticBot:
             })
             
             if not ctx_text.strip() or len(docs) == 0:
+                search_area = (
+                    "your transcripts"
+                    if scope == "my_transcripts"
+                    else "the earnings call transcript"
+                )
                 if self._staan_api_key:
-                    return "No information found in the earnings call transcript for this query. Consider using web search for current data."
+                    return f"No information found in {search_area} for this query. Consider using web search for current data."
                 else:
-                    return "No information found in the earnings call transcript for this query. Web search is not available, so I can only answer questions about the earnings call content."
+                    return f"No information found in {search_area} for this query. Web search is not available, so I can only answer questions about the earnings call content."
             
             return ctx_text
             
         except Exception as e:
             print(f"❌ [RAG Search] Error: {e}")
-            self._log_to_langfuse("rag_search_error", {"query": query, "error": str(e)})
+            self._log_to_langfuse("rag_search_error", {
+                "query": query,
+                "scope": scope,
+                "error": str(e),
+            })
             return f"Error searching transcript: {e}"
 
     def _staan_search_impl(self, query: str) -> str:

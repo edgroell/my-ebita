@@ -683,6 +683,44 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+    patch:
+      tags: [Chat]
+      summary: Update the conversation's maximum transcript search scope
+      operationId: updateChatConversation
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [search_scope]
+              properties:
+                search_scope:
+                  type: string
+                  enum: [current_transcript, my_transcripts]
+      responses:
+        '200':
+          description: Updated conversation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversation]
+                properties:
+                  conversation:
+                    $ref: '#/components/schemas/ConversationSummary'
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 
   /api/v1/chat/conversations/{conversation_id}/export:
     get:
@@ -1112,12 +1150,15 @@ components:
 
     ConversationSummary:
       type: object
-      required: [conversation_id, title, created_at, updated_at]
+      required: [conversation_id, title, search_scope, created_at, updated_at]
       properties:
         conversation_id:
           type: integer
         title:
           type: string
+        search_scope:
+          type: string
+          enum: [current_transcript, my_transcripts]
         created_at:
           type: string
           format: date-time

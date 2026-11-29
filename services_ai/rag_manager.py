@@ -127,18 +127,31 @@ class RAGManager:
 
         return self.vector_store.add_texts(texts=texts, metadatas=metadatas)
 
-    def retrieve_context(self, query: str, transcript_id: int | None = None, top_k: int = 5) -> List[Any]:
+    def retrieve_context(
+        self,
+        query: str,
+        transcript_id: int | None = None,
+        transcript_ids: list[int] | None = None,
+        top_k: int = 5,
+    ) -> List[Any]:
         """
-        Retrieve relevant context from vector store.
-        If transcript_id is provided, filter results to only that transcript.
+        Retrieve relevant context, restricted to one or more transcripts.
         """
+        if transcript_id is not None and transcript_ids is not None:
+            raise ValueError("Specify either transcript_id or transcript_ids, not both.")
+        if transcript_id is None and transcript_ids is None:
+            raise ValueError("A transcript scope is required for retrieval.")
+        if transcript_ids is not None and not transcript_ids:
+            return []
+
         if not self.vector_store:
             return []
         
         try:
-            filter_dict = None
             if transcript_id is not None:
                 filter_dict = {"transcript_id": transcript_id}
+            else:
+                filter_dict = {"transcript_id": {"$in": transcript_ids}}
 
             if hasattr(self.vector_store, 'similarity_search'):
                 return self.vector_store.similarity_search(query, k=top_k, filter=filter_dict)
@@ -147,11 +160,28 @@ class RAGManager:
         
         except Exception as e:
             print(f"Error retrieving context: {e}")
-            return []
+            raise RuntimeError(f"Vector retrieval failed: {e}") from e
 
-    def build_context_text(self, docs: List[Any]) -> str:
+    def build_context_text(self, docs: List[Any], include_source: bool = False) -> str:
         """Build a single context string from retrieved documents."""
-        return "\n\n".join(doc.page_content for doc in docs)
+        chunks = []
+        for doc in docs:
+            source = ""
+            if include_source:
+                metadata = getattr(doc, "metadata", {}) or {}
+                details = []
+                if metadata.get("ticker_symbol"):
+                    details.append(str(metadata["ticker_symbol"]))
+                if metadata.get("fiscal_quarter") and metadata.get("fiscal_year"):
+                    details.append(
+                        f"Q{metadata['fiscal_quarter']} {metadata['fiscal_year']}"
+                    )
+                if metadata.get("transcript_id") is not None:
+                    details.append(f"transcript {metadata['transcript_id']}")
+                if details:
+                    source = f"[Source: {' | '.join(details)}]\n"
+            chunks.append(f"{source}{doc.page_content}")
+        return "\n\n".join(chunks)
 
 
 # TESTING
