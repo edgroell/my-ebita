@@ -55,6 +55,19 @@
                     </div>
                 </div>
                 <div class="flex flex-wrap gap-2">
+                    <button
+                        id="toggleConversationList"
+                        type="button"
+                        aria-controls="conversationSidebar"
+                        aria-expanded="true"
+                        class="hidden min-w-max shrink-0 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                        </svg>
+                        Show/Hide History
+                    </button>
                     <button 
                         id="toggleChat" 
                         class="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -63,14 +76,14 @@
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                         </svg>
-                        Show/Hide
+                        Show/Hide Chat
                     </button>
                 </div>
             </div>
             
             <div id="chatContainer" class="hidden">
-                <div class="grid grid-cols-1 gap-4 md:grid-cols-[14rem_minmax(0,1fr)]">
-                    <aside class="rounded-xl border border-slate-200 bg-white p-3">
+                <div id="chatLayout" class="grid grid-cols-1 gap-4 md:grid-cols-[14rem_minmax(0,1fr)]">
+                    <aside id="conversationSidebar" class="rounded-xl border border-slate-200 bg-white p-3">
                         <div class="mb-3 flex items-center justify-between gap-2">
                             <h4 class="text-sm font-semibold text-slate-800">Conversations</h4>
                             <button
@@ -82,16 +95,37 @@
                             </button>
                         </div>
                         <div class="mb-3">
-                            <label for="searchScope" class="mb-1 block text-xs font-semibold text-slate-700">Search scope</label>
+                            <div class="mb-1 flex items-center gap-1">
+                                <label for="searchScope" class="block text-xs font-semibold text-slate-700">Search scope</label>
+                                <span class="group relative inline-flex">
+                                    <button
+                                        type="button"
+                                        aria-label="Search scope information"
+                                        aria-describedby="searchScopeHelp"
+                                        class="inline-flex h-4 w-4 items-center justify-center rounded-full text-slate-400 hover:text-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    >
+                                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                                            <circle cx="12" cy="12" r="9" stroke-width="2" />
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 11v5m0-8h.01" />
+                                        </svg>
+                                    </button>
+                                    <span
+                                        id="searchScopeHelp"
+                                        role="tooltip"
+                                        class="pointer-events-none invisible absolute left-0 top-full z-30 mt-2 w-56 rounded-lg bg-slate-900 px-3 py-2 text-xs font-normal leading-relaxed text-white opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
+                                    >
+                                        When enabled, the agent can search other transcripts you own for comparisons.
+                                    </span>
+                                </span>
+                            </div>
                             <select
                                 id="searchScope"
                                 disabled
                                 class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100"
                             >
                                 <option value="current_transcript">This report only</option>
-                                <option value="my_transcripts">My transcripts</option>
+                                <option value="my_transcripts">All my reports</option>
                             </select>
-                            <p class="mt-1 text-xs leading-relaxed text-slate-500">When enabled, the agent can search other transcripts you own for comparisons.</p>
                         </div>
                         <div id="conversationList" class="flex max-h-48 flex-col gap-1 overflow-y-auto md:max-h-[21rem]" aria-label="Previous conversations">
                             <p class="px-2 py-3 text-xs text-slate-500">Loading conversations...</p>
@@ -259,6 +293,40 @@
     let activeSearchScope = 'current_transcript';
     let pendingSearchScopeUpdate = Promise.resolve();
     let chatInitialized = false;
+    let openConversationMenu = null;
+    let openConversationMenuButton = null;
+
+    function closeConversationMenu() {
+        if (!openConversationMenu) return;
+        openConversationMenu.classList.add('hidden');
+        openConversationMenu.remove();
+        openConversationMenuButton.setAttribute('aria-expanded', 'false');
+        openConversationMenu = null;
+        openConversationMenuButton = null;
+    }
+
+    document.addEventListener('click', (event) => {
+        const target = event.target;
+        if (
+            openConversationMenu &&
+            target instanceof Node &&
+            !openConversationMenu.contains(target) &&
+            !openConversationMenuButton.contains(target)
+        ) {
+            closeConversationMenu();
+        }
+    });
+
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && openConversationMenu) {
+            const button = openConversationMenuButton;
+            closeConversationMenu();
+            button.focus();
+        }
+    });
+
+    window.addEventListener('resize', closeConversationMenu);
+    window.addEventListener('scroll', closeConversationMenu, true);
 
     async function requestJson(url, options = {}) {
         const response = await fetch(url, options);
@@ -280,6 +348,7 @@
     }
 
     async function refreshConversationList(selectedId = activeConversationId) {
+        closeConversationMenu();
         const data = await requestJson(
             `/api/v1/reports/${reportId}/chat/conversations`
         );
@@ -335,22 +404,50 @@
             item.appendChild(row);
 
             const actionMenu = document.createElement('div');
-            actionMenu.className = 'mt-2 flex-wrap gap-1 hidden';
+            actionMenu.id = `conversationActions-${conversation.conversation_id}`;
+            actionMenu.setAttribute('role', 'group');
+            actionMenu.setAttribute('aria-label', `Actions for ${conversation.title}`);
+            actionMenu.className = 'hidden fixed z-50 min-w-[8rem] overflow-hidden rounded-lg border border-slate-200 bg-white p-1 shadow-lg';
+            actionsButton.setAttribute('aria-controls', actionMenu.id);
             const setActionMenuVisible = (visible) => {
-                actionMenu.classList.toggle('hidden', !visible);
-                actionMenu.classList.toggle('flex', visible);
-                actionsButton.setAttribute('aria-expanded', String(visible));
+                if (!visible) {
+                    if (openConversationMenu === actionMenu) {
+                        closeConversationMenu();
+                    }
+                    return;
+                }
+
+                closeConversationMenu();
+                document.body.appendChild(actionMenu);
+                actionMenu.classList.remove('hidden');
+                const buttonRect = actionsButton.getBoundingClientRect();
+                const menuRect = actionMenu.getBoundingClientRect();
+                const left = Math.max(
+                    8,
+                    Math.min(buttonRect.right - menuRect.width, window.innerWidth - menuRect.width - 8)
+                );
+                const top = buttonRect.bottom + menuRect.height + 8 <= window.innerHeight
+                    ? buttonRect.bottom + 4
+                    : Math.max(8, buttonRect.top - menuRect.height - 4);
+                actionMenu.style.left = `${left}px`;
+                actionMenu.style.top = `${top}px`;
+                openConversationMenu = actionMenu;
+                openConversationMenuButton = actionsButton;
+                actionsButton.setAttribute('aria-expanded', 'true');
             };
-            actionsButton.addEventListener('click', () => {
-                setActionMenuVisible(actionMenu.classList.contains('hidden'));
+            actionsButton.addEventListener('click', (event) => {
+                setActionMenuVisible(openConversationMenu !== actionMenu);
+                if (event.detail === 0 && openConversationMenu === actionMenu) {
+                    actionMenu.querySelector('button')?.focus();
+                }
             });
 
             const addAction = (label, action, destructive = false) => {
                 const actionButton = document.createElement('button');
                 actionButton.type = 'button';
                 actionButton.className = destructive
-                    ? 'rounded-md px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500'
-                    : 'rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500';
+                    ? 'block w-full whitespace-nowrap rounded-md px-3 py-2 text-left text-xs font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500'
+                    : 'block w-full whitespace-nowrap rounded-md px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500';
                 actionButton.textContent = label;
                 actionButton.addEventListener('click', async () => {
                     setActionMenuVisible(false);
@@ -472,8 +569,28 @@
     document.getElementById('toggleChat').addEventListener('click', function() {
         const container = document.getElementById('chatContainer');
         const isVisible = !container.classList.contains('hidden');
+        closeConversationMenu();
         container.classList.toggle('hidden');
+        const historyButton = document.getElementById('toggleConversationList');
+        historyButton.classList.toggle('hidden', isVisible);
+        historyButton.classList.toggle('inline-flex', !isVisible);
+        historyButton.classList.toggle('items-center', !isVisible);
         if (!isVisible) initializeChat();
+    });
+
+    document.getElementById('toggleConversationList').addEventListener('click', function() {
+        const sidebar = document.getElementById('conversationSidebar');
+        const layout = document.getElementById('chatLayout');
+        const isVisible = !sidebar.classList.contains('hidden');
+
+        closeConversationMenu();
+        sidebar.classList.toggle('hidden', isVisible);
+        if (isVisible) {
+            layout.style.gridTemplateColumns = 'minmax(0, 1fr)';
+        } else {
+            layout.style.removeProperty('grid-template-columns');
+        }
+        this.setAttribute('aria-expanded', String(!isVisible));
     });
 
     document.getElementById('newConversationButton').addEventListener('click', async function() {
