@@ -44,20 +44,26 @@ class AgenticBot:
     def __init__(
         self,
         rag_manager: RAGManager,
-        transcript_id: int,
+        transcript_id: int | None,
         mistral_service: MistralService,
         staan_api_key: str | None = None,
         user_id: str | None = None,
         search_scope: SearchScope = "current_transcript",
         allowed_transcript_ids: list[int] | None = None,
+        always_search_all_transcripts: bool = False,
     ):
+        if transcript_id is None and not always_search_all_transcripts:
+            raise ValueError("A transcript is required unless all-transcript search is enabled.")
+
         self.rag = rag_manager
         self.transcript_id = transcript_id
         self.user_id = user_id
         self.mistral_service = mistral_service
         self.search_scope = search_scope
+        self.always_search_all_transcripts = always_search_all_transcripts
         self.allowed_transcript_ids = sorted(
-            set(allowed_transcript_ids or []) | {transcript_id}
+            set(allowed_transcript_ids or [])
+            | ({transcript_id} if transcript_id is not None else set())
         )
         
         # Conversation history
@@ -97,7 +103,13 @@ class AgenticBot:
         )
 
         # Build the pydantic_ai Agent using the shared Mistral client.
-        if self.search_scope == "my_transcripts":
+        if self.always_search_all_transcripts:
+            transcript_scope_instructions = (
+                "- Always search all transcripts owned by this user for every transcript question.\n"
+                "- Choose my_transcripts for every transcript search; never choose current_transcript.\n"
+                "- Cite ticker and quarter/year from source labels when comparing calls; never invent sources.\n"
+            )
+        elif self.search_scope == "my_transcripts":
             transcript_scope_instructions = (
                 "- You may search either the current report transcript or all of this user's transcripts.\n"
                 "- Choose my_transcripts only when the user asks for comparisons across calls or broader historical context.\n"
@@ -109,9 +121,14 @@ class AgenticBot:
                 "- Cross-transcript search is not enabled for this conversation.\n"
             )
 
+        transcript_description = (
+            "all earnings call transcripts owned by this user"
+            if self.always_search_all_transcripts
+            else f"earnings call transcript {transcript_id}"
+        )
         if self._staan_api_key:
             default_prompt = (
-                f"You are a financial analysis assistant for earnings call transcript {transcript_id}.\n\n"
+                f"You are a financial analysis assistant for {transcript_description}.\n\n"
                 "TRANSCRIPT SEARCH SCOPE:\n"
                 f"{transcript_scope_instructions}\n"
                 "The search_transcript tool requires a scope of current_transcript or my_transcripts.\n\n"
@@ -142,7 +159,7 @@ class AgenticBot:
             )
         else:
             default_prompt = (
-                f"You are a financial analysis assistant for earnings call transcript {transcript_id}.\n\n"
+                f"You are a financial analysis assistant for {transcript_description}.\n\n"
                 "TRANSCRIPT SEARCH SCOPE:\n"
                 f"{transcript_scope_instructions}\n"
                 "The search_transcript tool requires a scope of current_transcript or my_transcripts.\n\n"
@@ -287,6 +304,9 @@ class AgenticBot:
             return "ERROR: search_transcript was already called. You must use the previous results."
         
         self._tool_calls_this_query["search_transcript"] = self._tool_calls_this_query.get("search_transcript", 0) + 1
+
+        if self.always_search_all_transcripts:
+            scope = "my_transcripts"
         
         try:
             print(f"🔍 [RAG Search] Query: '{query}'")
@@ -309,6 +329,8 @@ class AgenticBot:
                 )
                 ctx_text = self.rag.build_context_text(docs, include_source=True)
             else:
+                if self.transcript_id is None:
+                    return "No current transcript is available for this search."
                 docs = self.rag.retrieve_context(
                     query,
                     transcript_id=self.transcript_id,

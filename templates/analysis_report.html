@@ -407,7 +407,7 @@
             actionMenu.id = `conversationActions-${conversation.conversation_id}`;
             actionMenu.setAttribute('role', 'group');
             actionMenu.setAttribute('aria-label', `Actions for ${conversation.title}`);
-            actionMenu.className = 'hidden fixed z-50 min-w-[8rem] overflow-hidden rounded-lg border border-slate-200 bg-white p-1 shadow-lg';
+            actionMenu.className = 'hidden fixed z-50 w-40 overflow-hidden rounded-lg border border-slate-200 bg-white p-1 shadow-lg';
             actionsButton.setAttribute('aria-controls', actionMenu.id);
             const setActionMenuVisible = (visible) => {
                 if (!visible) {
@@ -418,19 +418,23 @@
                 }
 
                 closeConversationMenu();
+                const buttonRect = actionsButton.getBoundingClientRect();
+                const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+                actionMenu.style.position = 'fixed';
+                actionMenu.style.width = '10rem';
+                actionMenu.style.maxWidth = 'calc(100vw - 16px)';
+                actionMenu.style.left = 'auto';
+                actionMenu.style.right = `${Math.max(8, viewportWidth - buttonRect.right)}px`;
+                actionMenu.style.top = '0px';
+                actionMenu.style.visibility = 'hidden';
                 document.body.appendChild(actionMenu);
                 actionMenu.classList.remove('hidden');
-                const buttonRect = actionsButton.getBoundingClientRect();
                 const menuRect = actionMenu.getBoundingClientRect();
-                const left = Math.max(
-                    8,
-                    Math.min(buttonRect.right - menuRect.width, window.innerWidth - menuRect.width - 8)
-                );
                 const top = buttonRect.bottom + menuRect.height + 8 <= window.innerHeight
                     ? buttonRect.bottom + 4
                     : Math.max(8, buttonRect.top - menuRect.height - 4);
-                actionMenu.style.left = `${left}px`;
                 actionMenu.style.top = `${top}px`;
+                actionMenu.style.visibility = '';
                 openConversationMenu = actionMenu;
                 openConversationMenuButton = actionsButton;
                 actionsButton.setAttribute('aria-expanded', 'true');

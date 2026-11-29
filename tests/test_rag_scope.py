@@ -71,6 +71,18 @@ class RagScopeTests(unittest.TestCase):
         )
         self.assertIn("[Source: TEST | Q2 2025 | transcript 12]", result)
 
+    def test_dashboard_search_always_uses_all_authorized_transcripts(self):
+        bot = self._make_bot(search_scope="my_transcripts")
+        bot.transcript_id = None
+        bot.always_search_all_transcripts = True
+
+        bot._rag_search_impl("revenue", "current_transcript")
+
+        self.assertEqual(
+            self.vector_store.filters,
+            [{"transcript_id": {"$in": [12, 18]}}],
+        )
+
     def _make_bot(self, search_scope):
         bot = object.__new__(AgenticBot)
         bot._tool_calls_this_query = {}
@@ -78,6 +90,7 @@ class RagScopeTests(unittest.TestCase):
         bot._staan_api_key = None
         bot.transcript_id = 12
         bot.search_scope = search_scope
+        bot.always_search_all_transcripts = False
         bot.allowed_transcript_ids = [12, 18]
         bot.rag = self.rag
         return bot

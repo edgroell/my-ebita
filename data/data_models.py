@@ -26,6 +26,12 @@ class User(UserMixin, db.Model):
     # Relationships
     analysis_reports = db.relationship('AnalysisReport', back_populates='user', lazy='dynamic')
     transcripts = db.relationship('EarningsCallTranscript', back_populates='user', lazy='dynamic')
+    dashboard_chat_conversations = db.relationship(
+        'DashboardChatConversation',
+        back_populates='user',
+        cascade='all, delete-orphan',
+        lazy=True,
+    )
 
     def __repr__(self):
         return f"<User {self.username}"
@@ -192,6 +198,64 @@ class ChatMessage(db.Model):
 
     conversation = db.relationship(
         'ChatConversation',
+        back_populates='messages',
+        lazy=True,
+    )
+
+
+class DashboardChatConversation(db.Model):
+    """A persistent user-owned conversation that searches all of their transcripts."""
+    __tablename__ = 'dashboard_chat_conversations'
+
+    conversation_id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey('users.user_id', ondelete='CASCADE'),
+        nullable=False,
+        index=True,
+    )
+    title = db.Column(db.String(120), nullable=False, default='New conversation')
+    created_at = db.Column(db.DateTime, nullable=False, default=get_current_datetime)
+    updated_at = db.Column(
+        db.DateTime,
+        nullable=False,
+        default=get_current_datetime,
+        onupdate=get_current_datetime,
+    )
+
+    user = db.relationship('User', back_populates='dashboard_chat_conversations')
+    messages = db.relationship(
+        'DashboardChatMessage',
+        back_populates='conversation',
+        cascade='all, delete-orphan',
+        order_by='DashboardChatMessage.message_id',
+        lazy=True,
+    )
+
+
+class DashboardChatMessage(db.Model):
+    """A message in a user-owned dashboard-wide chatbot conversation."""
+    __tablename__ = 'dashboard_chat_messages'
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('user', 'assistant')",
+            name='ck_dashboard_chat_messages_role',
+        ),
+    )
+
+    message_id = db.Column(db.Integer, primary_key=True)
+    conversation_id = db.Column(
+        db.Integer,
+        db.ForeignKey('dashboard_chat_conversations.conversation_id', ondelete='CASCADE'),
+        nullable=False,
+        index=True,
+    )
+    role = db.Column(db.String(16), nullable=False)
+    content = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=get_current_datetime)
+
+    conversation = db.relationship(
+        'DashboardChatConversation',
         back_populates='messages',
         lazy=True,
     )

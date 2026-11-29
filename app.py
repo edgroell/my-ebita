@@ -2,7 +2,7 @@
 My EBITA* - An AI Financial Sidekick
 *EBITA: Earnings Beat Indicator & Text Analyzer
 by Ed Groell
-Latest: 21-NOV-2026
+Latest: 29-NOV-2026
 """
 
 import os
@@ -31,6 +31,8 @@ from data.data_models import (
     AnalysisReport,
     ChatConversation,
     ChatMessage,
+    DashboardChatConversation,
+    DashboardChatMessage,
     EarningsCallTranscript,
     User,
 )
@@ -910,11 +912,44 @@ def _get_owned_chat_conversation(conversation_id: int) -> ChatConversation | Non
     return conversation
 
 
+def _get_owned_dashboard_chat_conversation(
+    conversation_id: int,
+) -> DashboardChatConversation | None:
+    conversation = db.session.get(DashboardChatConversation, conversation_id)
+    if conversation is None or conversation.user_id != current_user.user_id:
+        return None
+    return conversation
+
+
 def _conversation_turns(conversation_id: int) -> list[dict[str, str]]:
     messages = (
         ChatMessage.query
         .filter_by(conversation_id=conversation_id)
         .order_by(ChatMessage.message_id.desc())
+        .limit(20)
+        .all()
+    )
+    messages.reverse()
+
+    turns: list[dict[str, str]] = []
+    pending_question: str | None = None
+    for message in messages:
+        if message.role == 'user':
+            pending_question = message.content
+        elif pending_question is not None:
+            turns.append({
+                'question': pending_question,
+                'answer': message.content,
+            })
+            pending_question = None
+    return turns[-6:]
+
+
+def _dashboard_conversation_turns(conversation_id: int) -> list[dict[str, str]]:
+    messages = (
+        DashboardChatMessage.query
+        .filter_by(conversation_id=conversation_id)
+        .order_by(DashboardChatMessage.message_id.desc())
         .limit(20)
         .all()
     )
@@ -961,11 +996,54 @@ def _create_chat_bot(conversation: ChatConversation) -> AgenticBot:
     return bot
 
 
+def _create_dashboard_chat_bot(
+    conversation: DashboardChatConversation,
+) -> AgenticBot:
+    if not rag_manager:
+        raise RuntimeError(
+            'RAG system not available. Please ensure vector database is initialized.'
+        )
+    if not mistral_service:
+        raise RuntimeError('Mistral service not available; configure MISTRAL_API_KEY')
+
+    owned_transcript_ids = [
+        row[0]
+        for row in EarningsCallTranscript.query.with_entities(
+            EarningsCallTranscript.transcript_id
+        ).filter_by(user_id=current_user.user_id).all()
+    ]
+    bot = AgenticBot(
+        rag_manager=rag_manager,
+        transcript_id=None,
+        mistral_service=mistral_service,
+        staan_api_key=os.environ.get("STAAN_API_KEY"),
+        user_id=str(current_user.user_id),
+        search_scope="my_transcripts",
+        allowed_transcript_ids=owned_transcript_ids,
+        always_search_all_transcripts=True,
+    )
+    bot.set_conversation_history(
+        _dashboard_conversation_turns(conversation.conversation_id)
+    )
+    return bot
+
+
 def _conversation_json(conversation: ChatConversation) -> dict[str, Any]:
     return {
         'conversation_id': conversation.conversation_id,
         'title': conversation.title,
         'search_scope': conversation.search_scope,
+        'created_at': conversation.created_at.isoformat(),
+        'updated_at': conversation.updated_at.isoformat(),
+    }
+
+
+def _dashboard_conversation_json(
+    conversation: DashboardChatConversation,
+) -> dict[str, Any]:
+    return {
+        'conversation_id': conversation.conversation_id,
+        'title': conversation.title,
         'created_at': conversation.created_at.isoformat(),
         'updated_at': conversation.updated_at.isoformat(),
     }
@@ -993,9 +1071,31 @@ def _save_user_chat_message(
     return provisional_title
 
 
+def _save_dashboard_user_chat_message(
+    conversation: DashboardChatConversation,
+    content: str,
+) -> str | None:
+    has_messages = DashboardChatMessage.query.filter_by(
+        conversation_id=conversation.conversation_id,
+    ).first() is not None
+    provisional_title = None
+    db.session.add(DashboardChatMessage(
+        conversation_id=conversation.conversation_id,
+        role='user',
+        content=content,
+    ))
+    if not has_messages and conversation.title == 'New conversation':
+        title = ' '.join(content.split())
+        conversation.title = title[:117].rstrip() + '...' if len(title) > 120 else title
+        provisional_title = conversation.title
+    conversation.updated_at = datetime.now()
+    db.session.commit()
+    return provisional_title
+
+
 def _apply_generated_chat_title(
     bot: AgenticBot,
-    conversation: ChatConversation,
+    conversation: ChatConversation | DashboardChatConversation,
     provisional_title: str | None,
     question: str,
     answer: str,
@@ -1018,6 +1118,19 @@ def _apply_generated_chat_title(
 
 def _save_assistant_chat_message(conversation: ChatConversation, content: str) -> None:
     db.session.add(ChatMessage(
+        conversation_id=conversation.conversation_id,
+        role='assistant',
+        content=content,
+    ))
+    conversation.updated_at = datetime.now()
+    db.session.commit()
+
+
+def _save_dashboard_assistant_chat_message(
+    conversation: DashboardChatConversation,
+    content: str,
+) -> None:
+    db.session.add(DashboardChatMessage(
         conversation_id=conversation.conversation_id,
         role='assistant',
         content=content,
@@ -1323,6 +1436,257 @@ def export_chat_conversation(conversation_id: int):
     company = transcript.company.company_name if transcript.company else transcript.ticker_symbol
     filename = secure_filename(f"{company}_conversation_{conversation_id}.json")
     response = jsonify(download_data)
+    response.headers['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response.headers['Content-Type'] = 'application/json'
+    return response
+
+
+@app.route('/api/v1/dashboard/chat/conversations', methods=['GET'])
+@login_required
+@limiter.limit("60 per minute")
+def list_dashboard_chat_conversations():
+    conversations = (
+        DashboardChatConversation.query
+        .filter_by(user_id=current_user.user_id)
+        .order_by(
+            DashboardChatConversation.updated_at.desc(),
+            DashboardChatConversation.conversation_id.desc(),
+        )
+        .all()
+    )
+    return jsonify({
+        'conversations': [
+            _dashboard_conversation_json(conversation)
+            for conversation in conversations
+        ]
+    })
+
+
+@app.route('/api/v1/dashboard/chat/conversations', methods=['POST'])
+@login_required
+@limiter.limit("30 per hour")
+def create_dashboard_chat_conversation():
+    conversation = DashboardChatConversation(user_id=current_user.user_id)
+    db.session.add(conversation)
+    try:
+        db.session.commit()
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(
+            f"Failed to create dashboard conversation for user {current_user.user_id}: {error}",
+            exc_info=True,
+        )
+        return jsonify({'error': 'Failed to create conversation'}), 500
+    return jsonify({'conversation': _dashboard_conversation_json(conversation)}), 201
+
+
+@app.route(
+    '/api/v1/dashboard/chat/conversations/<int:conversation_id>',
+    methods=['GET'],
+)
+@login_required
+@limiter.limit("60 per minute")
+def get_dashboard_chat_conversation(conversation_id: int):
+    conversation = _get_owned_dashboard_chat_conversation(conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Conversation not found'}), 404
+
+    messages = (
+        DashboardChatMessage.query
+        .filter_by(conversation_id=conversation_id)
+        .order_by(DashboardChatMessage.message_id.asc())
+        .all()
+    )
+    return jsonify({
+        'conversation': _dashboard_conversation_json(conversation),
+        'messages': [
+            {
+                'role': message.role,
+                'content': message.content,
+                'created_at': message.created_at.isoformat(),
+            }
+            for message in messages
+        ],
+    })
+
+
+@app.route(
+    '/api/v1/dashboard/chat/conversations/<int:conversation_id>',
+    methods=['PATCH'],
+)
+@login_required
+@limiter.limit("30 per minute")
+def update_dashboard_chat_conversation(conversation_id: int):
+    conversation = _get_owned_dashboard_chat_conversation(conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Conversation not found'}), 404
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) != {'title'}:
+        return jsonify({'error': 'A title is required'}), 400
+    title = data['title']
+    if not isinstance(title, str) or not title.strip() or len(title.strip()) > 120:
+        return jsonify({
+            'error': 'title must be a non-empty string of at most 120 characters'
+        }), 400
+
+    conversation.title = title.strip()
+    conversation.updated_at = datetime.now()
+    try:
+        db.session.commit()
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(
+            f"Failed to rename dashboard conversation {conversation_id}: {error}",
+            exc_info=True,
+        )
+        return jsonify({'error': 'Failed to update conversation'}), 500
+    return jsonify({'conversation': _dashboard_conversation_json(conversation)})
+
+
+@app.route(
+    '/api/v1/dashboard/chat/conversations/<int:conversation_id>',
+    methods=['DELETE'],
+)
+@login_required
+@limiter.limit("30 per minute")
+def delete_dashboard_chat_conversation(conversation_id: int):
+    conversation = _get_owned_dashboard_chat_conversation(conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Conversation not found'}), 404
+
+    try:
+        db.session.delete(conversation)
+        db.session.commit()
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(
+            f"Failed to delete dashboard conversation {conversation_id}: {error}",
+            exc_info=True,
+        )
+        return jsonify({'error': 'Failed to delete conversation'}), 500
+    return jsonify({'message': 'Conversation deleted'})
+
+
+@app.route('/api/v1/dashboard/chat', methods=['POST'])
+@login_required
+@limiter.limit("20 per minute")
+def chat_with_all_user_transcripts():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'A JSON request body is required'}), 400
+
+    conversation_id = data.get('conversation_id')
+    message = data.get('message')
+    if (
+        not isinstance(conversation_id, int)
+        or not isinstance(message, str)
+        or not message.strip()
+    ):
+        return jsonify({
+            'error': 'A conversation_id and non-empty message are required'
+        }), 400
+
+    conversation = _get_owned_dashboard_chat_conversation(conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Conversation not found'}), 404
+
+    try:
+        bot = _create_dashboard_chat_bot(conversation)
+    except RuntimeError as error:
+        app.logger.error(
+            f"Dashboard chatbot unavailable for conversation {conversation_id}: {error}"
+        )
+        return jsonify({'error': str(error)}), 503
+    except Exception as error:
+        app.logger.error(
+            f"Failed to initialize dashboard conversation {conversation_id}: {error}",
+            exc_info=True,
+        )
+        return jsonify({'error': 'Failed to initialize chatbot'}), 500
+
+    user_message = message.strip()
+    try:
+        provisional_title = _save_dashboard_user_chat_message(
+            conversation,
+            user_message,
+        )
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(
+            f"Failed to save dashboard message for conversation {conversation_id}: {error}",
+            exc_info=True,
+        )
+        return jsonify({'error': 'Failed to save message'}), 500
+
+    try:
+        response_text = bot.invoke(user_message)
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(
+            f"Dashboard chat response failed for conversation {conversation_id}: {error}",
+            exc_info=True,
+        )
+        return jsonify({'error': 'Failed to generate response'}), 500
+
+    try:
+        _apply_generated_chat_title(
+            bot,
+            conversation,
+            provisional_title,
+            user_message,
+            response_text,
+        )
+        _save_dashboard_assistant_chat_message(conversation, response_text)
+    except Exception as error:
+        db.session.rollback()
+        app.logger.error(
+            f"Failed to save dashboard response for conversation {conversation_id}: {error}",
+            exc_info=True,
+        )
+        return jsonify({'error': 'Failed to save response'}), 500
+
+    return jsonify({
+        'response': response_text,
+        'conversation_id': conversation_id,
+    })
+
+
+@app.route(
+    '/api/v1/dashboard/chat/conversations/<int:conversation_id>/export',
+    methods=['GET'],
+)
+@login_required
+@limiter.limit("30 per minute")
+def export_dashboard_chat_conversation(conversation_id: int):
+    conversation = _get_owned_dashboard_chat_conversation(conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Conversation not found'}), 404
+
+    messages = (
+        DashboardChatMessage.query
+        .filter_by(conversation_id=conversation_id)
+        .order_by(DashboardChatMessage.message_id.asc())
+        .all()
+    )
+    download_data = {
+        'conversation': {
+            **_dashboard_conversation_json(conversation),
+            'export_date': datetime.now(timezone.utc).isoformat(),
+            'messages': [
+                {
+                    'role': message.role,
+                    'content': message.content,
+                    'created_at': message.created_at.isoformat(),
+                }
+                for message in messages
+            ],
+        },
+    }
+    response = jsonify(download_data)
+    filename = secure_filename(
+        f"dashboard_conversation_{conversation_id}.json"
+    )
     response.headers['Content-Disposition'] = f'attachment; filename="{filename}"'
     response.headers['Content-Type'] = 'application/json'
     return response

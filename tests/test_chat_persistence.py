@@ -7,6 +7,8 @@ from data.data_models import (
     ChatConversation,
     ChatMessage,
     Company,
+    DashboardChatConversation,
+    DashboardChatMessage,
     EarningsCallTranscript,
     User,
     db,
@@ -38,6 +40,7 @@ class ChatPersistenceTests(unittest.TestCase):
         db.session.add(self.report)
         db.session.commit()
         self.report_id = self.report.report_id
+        self.user_id = self.report.user_id
 
     def tearDown(self):
         db.session.remove()
@@ -100,6 +103,26 @@ class ChatPersistenceTests(unittest.TestCase):
 
         self.assertIsNone(db.session.get(ChatConversation, conversation_id))
         self.assertIsNone(db.session.get(ChatMessage, message_id))
+
+    def test_dashboard_conversation_is_persisted_and_deletes_its_messages(self):
+        conversation = DashboardChatConversation(
+            user_id=self.user_id,
+            title="Compare revenue growth",
+            messages=[DashboardChatMessage(role="user", content="Compare revenue")],
+        )
+        db.session.add(conversation)
+        db.session.commit()
+        conversation_id = conversation.conversation_id
+        message_id = conversation.messages[0].message_id
+        db.session.remove()
+
+        stored = db.session.get(DashboardChatConversation, conversation_id)
+        self.assertEqual(stored.user_id, self.user_id)
+        self.assertEqual(stored.messages[0].content, "Compare revenue")
+
+        db.session.delete(stored)
+        db.session.commit()
+        self.assertIsNone(db.session.get(DashboardChatMessage, message_id))
 
     def test_bot_generates_a_normalized_title_with_bounded_output(self):
         class FakeMistralService:

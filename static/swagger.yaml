@@ -27,7 +27,10 @@ tags:
   - name: Analysis
     description: Transcript analysis and report access
   - name: Chat
-    description: Transcript chat and conversation history
+    description: |
+      Report-scoped and dashboard-wide transcript chat. Dashboard chat always
+      searches transcripts owned by the authenticated user. Staan web search is
+      available when configured; transcript RAG remains available without it.
   - name: Web pages
     description: Server-rendered application pages
 
@@ -215,6 +218,10 @@ paths:
       tags: [Web pages]
       summary: Dashboard
       operationId: getDashboard
+      description: |
+        The dashboard includes persistent chat conversations that search all
+        transcripts owned by the signed-in user. The chat panel starts hidden;
+        it and its conversation-history sidebar can be shown or hidden independently.
       security:
         - cookieAuth: []
       responses:
@@ -448,6 +455,9 @@ paths:
       tags: [Analysis]
       summary: Analysis report page
       operationId: getAnalysisReportPage
+      description: |
+        Includes persistent report-scoped chat. The chat panel starts hidden;
+        it and the conversation-history sidebar can be shown or hidden independently.
       security:
         - cookieAuth: []
       parameters:
@@ -775,6 +785,199 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConversationExport'
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/dashboard/chat:
+    post:
+      tags: [Chat]
+      summary: Send a message to the dashboard-wide chatbot
+      description: |
+        Always searches all transcripts owned by the authenticated user. Search
+        scope is fixed server-side and cannot be broadened to other users'
+        transcripts.
+      operationId: sendDashboardChatMessage
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatRequest'
+      responses:
+        '200':
+          description: Assistant response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatResponse'
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          description: Chatbot or RAG service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/v1/dashboard/chat/conversations:
+    get:
+      tags: [Chat]
+      summary: List dashboard-wide conversations
+      operationId: listDashboardChatConversations
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Conversations ordered by most recently updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardConversationList'
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      tags: [Chat]
+      summary: Create a dashboard-wide conversation
+      operationId: createDashboardChatConversation
+      security:
+        - cookieAuth: []
+      responses:
+        '201':
+          description: Created conversation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversation]
+                properties:
+                  conversation:
+                    $ref: '#/components/schemas/DashboardConversationSummary'
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/dashboard/chat/conversations/{conversation_id}:
+    parameters:
+      - $ref: '#/components/parameters/ConversationId'
+    get:
+      tags: [Chat]
+      summary: Load a dashboard conversation
+      operationId: getDashboardChatConversation
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Conversation and ordered messages
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardConversationDetail'
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    patch:
+      tags: [Chat]
+      summary: Rename a dashboard conversation
+      operationId: updateDashboardChatConversation
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+      responses:
+        '200':
+          description: Updated conversation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversation]
+                properties:
+                  conversation:
+                    $ref: '#/components/schemas/DashboardConversationSummary'
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    delete:
+      tags: [Chat]
+      summary: Delete a dashboard conversation and its messages
+      operationId: deleteDashboardChatConversation
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Conversation deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message:
+                    type: string
+        '302':
+          $ref: '#/components/responses/LoginRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/v1/dashboard/chat/conversations/{conversation_id}/export:
+    get:
+      tags: [Chat]
+      summary: Download a dashboard conversation as JSON
+      operationId: exportDashboardChatConversation
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      responses:
+        '200':
+          description: Dashboard conversation export
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardConversationExport'
         '302':
           $ref: '#/components/responses/LoginRequired'
         '404':
@@ -1198,6 +1401,59 @@ components:
         updated_at:
           type: string
           format: date-time
+
+    DashboardConversationSummary:
+      type: object
+      required: [conversation_id, title, created_at, updated_at]
+      properties:
+        conversation_id:
+          type: integer
+        title:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    DashboardConversationList:
+      type: object
+      required: [conversations]
+      properties:
+        conversations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardConversationSummary'
+
+    DashboardConversationDetail:
+      type: object
+      required: [conversation, messages]
+      properties:
+        conversation:
+          $ref: '#/components/schemas/DashboardConversationSummary'
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConversationMessage'
+
+    DashboardConversationExport:
+      type: object
+      required: [conversation]
+      properties:
+        conversation:
+          allOf:
+            - $ref: '#/components/schemas/DashboardConversationSummary'
+            - type: object
+              required: [export_date, messages]
+              properties:
+                export_date:
+                  type: string
+                  format: date-time
+                messages:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ConversationMessage'
 
     ConversationList:
       type: object
