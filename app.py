@@ -2,7 +2,7 @@
 My EBITA* - An AI Financial Sidekick
 *EBITA: Earnings Beat Indicator & Text Analyzer
 by Ed Groell
-Latest: 29-NOV-2026
+Latest: 03-DEC-2026
 """
 
 import os

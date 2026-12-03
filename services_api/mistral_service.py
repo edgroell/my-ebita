@@ -4,10 +4,10 @@ import json
 import time
 from typing import Any, Literal, cast
 
-from mistralai.client import Mistral
-from mistralai.client.models.jsonschema import JSONSchema
-from mistralai.client.models.responseformat import ResponseFormat
-from pydantic import BaseModel, ConfigDict, Field
+from mistralai.client import Mistral  # type: ignore[import-not-found]
+from mistralai.client.models.jsonschema import JSONSchema  # type: ignore[import-not-found]
+from mistralai.client.models.responseformat import ResponseFormat  # type: ignore[import-not-found]
+from pydantic import BaseModel, ConfigDict, Field  # type: ignore[import-not-found]
 
 
 class KeyMetrics(BaseModel):
@@ -100,12 +100,22 @@ class MistralService:
                 max_tokens=max_completion_tokens,
                 reasoning_effort=reasoning_effort,
             )
-        message = completion.choices[0].message
+        if not completion.choices:
+            raise ValueError("Mistral returned no choices.")
+        choice = completion.choices[0]
+        message = choice.message
         if message is None:
-            raise ValueError("Mistral returned an empty response message.")
+            raise ValueError(
+                "Mistral returned an empty response message "
+                f"(finish_reason={choice.finish_reason})."
+            )
         content = _extract_message_text(message.content)
         if not content:
-            raise ValueError("Mistral returned an empty or non-text response.")
+            raise ValueError(
+                "Mistral returned an empty or non-text response "
+                f"(finish_reason={choice.finish_reason}, "
+                f"content_type={type(message.content).__name__})."
+            )
         return content
 
     def analyze_transcript(
@@ -223,7 +233,7 @@ class MistralService:
 if __name__ == "__main__":
     import os
 
-    from dotenv import load_dotenv
+    from dotenv import load_dotenv  # type: ignore[import-not-found]
 
     load_dotenv()
     mistral_api_key = os.getenv("MISTRAL_API_KEY")

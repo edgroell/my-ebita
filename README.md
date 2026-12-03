@@ -80,7 +80,7 @@ New conversations are automatically titled from the first exchange. Report and d
 
 Protected API endpoints and pages require authentication. Public routes include `/`, `/api/v1/status`, `/login`, and `/register`.
 
-## Room for Improvement
+## Roadmap
 
 ✅ app.py & frontend updates
 ✅ pydantic_ai agent bot

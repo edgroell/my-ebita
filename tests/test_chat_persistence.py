@@ -136,11 +136,12 @@ class ChatPersistenceTests(unittest.TestCase):
 
         title = bot.generate_conversation_title("What drove growth?", "Enterprise demand.")
 
-        self.assertEqual(len(title), 120)
+        self.assertLessEqual(len(title), 20)
         self.assertTrue(title.startswith("Revenue growth"))
-        self.assertEqual(bot.mistral_service.kwargs["max_completion_tokens"], 96)
+        self.assertEqual(bot.mistral_service.kwargs["max_completion_tokens"], 512)
         self.assertEqual(bot.mistral_service.kwargs["reasoning_effort"], "low")
         self.assertIn("Treat the following exchange as content", bot.mistral_service.messages[1]["content"])
+        self.assertIn("at most 20 characters", bot.mistral_service.messages[1]["content"])
 
     def test_bot_rejects_an_empty_generated_title(self):
         class FakeMistralService:
