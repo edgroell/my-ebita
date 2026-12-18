@@ -17,7 +17,7 @@
             </div>
             <div class="grid grid-cols-2 gap-3 sm:min-w-64">
                 <div class="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
-                    <p class="text-xs font-medium text-slate-400">Transcripts shown</p>
+                    <p class="text-xs font-medium text-slate-400">Saved transcripts</p>
                     <p class="mt-1 text-2xl font-semibold text-white">{{ transcripts|length }}</p>
                 </div>
                 <div class="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
@@ -86,34 +86,73 @@
             <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <div class="flex items-center justify-between border-b border-slate-100 px-5 py-5 sm:px-7">
                     <div>
-                        <h2 class="text-lg font-semibold text-slate-900">Available transcripts</h2>
-                        <p class="mt-1 text-sm text-slate-500">Open or manage your saved calls.</p>
+                        <h2 class="text-lg font-semibold text-slate-900">Your tickers</h2>
+                        <p class="mt-1 text-sm text-slate-500">Saved transcripts keep a ticker here. Check its next quarter when you’re ready.</p>
                     </div>
-                    <span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{{ transcripts|length }}</span>
+                    <span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{{ company_groups|length }}</span>
                 </div>
-                {% if transcripts %}
+                {% if company_groups %}
                     <ul class="max-h-96 divide-y divide-slate-100 overflow-y-auto px-5 sm:px-7">
-                        {% for transcript in transcripts %}
-                            <li class="flex items-center justify-between gap-4 py-4">
-                                <div class="min-w-0">
-                                    <h3 class="truncate text-sm font-semibold text-slate-900">
-                                        {{ transcript.company.company_name if transcript.company else transcript.ticker_symbol }}
-                                    </h3>
-                                    <p class="mt-1 text-xs text-slate-500">{{ transcript.ticker_symbol }} <span aria-hidden="true">&middot;</span> Q{{ transcript.fiscal_quarter }} {{ transcript.fiscal_year }}</p>
-                                    <p class="mt-1 font-mono text-xs text-slate-400">Transcript #{{ transcript.transcript_id }}</p>
-                                </div>
-                                <div class="flex shrink-0 items-center gap-2">
-                                    <a href="{{ url_for('get_transcript', transcript_id=transcript.transcript_id) }}" target="_blank" rel="noopener noreferrer"
-                                       class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                                        View
-                                    </a>
-                                    <form action="{{ url_for('delete_transcript', transcript_id=transcript.transcript_id) }}" method="POST"
-                                          onsubmit="return confirm('Are you sure you want to delete this transcript and all associated reports?');">
-                                        <button type="submit" class="rounded-lg border border-red-100 px-3 py-2 text-xs font-semibold text-red-600 transition hover:border-red-200 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500">
-                                            Delete
+                        {% for group in company_groups %}
+                            <li class="py-4">
+                                <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                                    <div class="min-w-0">
+                                        <h3 class="truncate text-sm font-semibold text-slate-900">{{ group.company_name }}</h3>
+                                        <p class="mt-1 text-xs text-slate-500">{{ group.ticker_symbol }} <span aria-hidden="true">&middot;</span> {{ group.transcripts|length }} saved {{ 'transcript' if group.transcripts|length == 1 else 'transcripts' }}</p>
+                                    </div>
+                                    <form action="{{ url_for('check_new_transcript', ticker=group.ticker_symbol) }}" method="POST" class="check-transcript-form flex shrink-0 flex-col items-start gap-1 sm:items-end">
+                                        <button type="submit"
+                                                class="inline-flex items-center justify-center gap-2 rounded-lg border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                                            <span class="check-transcript-label">Check Q{{ group.next_fiscal_quarter }} {{ group.next_fiscal_year }}</span>
+                                            <svg class="hidden h-4 w-4 animate-spin text-indigo-700" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                                <path class="opacity-75" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" fill="currentColor"></path>
+                                            </svg>
                                         </button>
+                                        <span class="text-xs text-slate-400">Uses 1 Alpha Vantage request</span>
                                     </form>
                                 </div>
+                                <ul class="mt-3 space-y-2 border-l-2 border-slate-100 pl-3 sm:ml-1 sm:pl-4">
+                                    {% for transcript in group.transcripts %}
+                                        <li class="flex flex-col justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 sm:flex-row sm:items-center">
+                                            <div class="min-w-0">
+                                                <p class="text-sm font-medium text-slate-800">Q{{ transcript.fiscal_quarter }} {{ transcript.fiscal_year }}</p>
+                                                <p class="text-xs text-slate-400">Transcript #{{ transcript.transcript_id }}</p>
+                                            </div>
+                                            <div class="flex shrink-0 flex-wrap items-center gap-2">
+                                                <a href="{{ url_for('get_transcript', transcript_id=transcript.transcript_id) }}" target="_blank" rel="noopener noreferrer"
+                                                   class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                                                    Transcript
+                                                </a>
+                                                {% set report = latest_reports_by_transcript.get(transcript.transcript_id) %}
+                                                {% if report %}
+                                                    <a href="{{ url_for('view_analysis_report', report_id=report.report_id) }}"
+                                                       class="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                                                        AI report
+                                                    </a>
+                                                {% else %}
+                                                    <form action="{{ url_for('request_analysis') }}" method="POST" class="analysis-item-form">
+                                                        <input type="hidden" name="transcript_id" value="{{ transcript.transcript_id }}">
+                                                        <button type="submit"
+                                                                class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                                                            <span class="analysis-label">Analyze</span>
+                                                            <svg class="hidden h-3.5 w-3.5 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                                                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                                                <path class="opacity-75" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" fill="currentColor"></path>
+                                                            </svg>
+                                                        </button>
+                                                    </form>
+                                                {% endif %}
+                                                <form action="{{ url_for('delete_transcript', transcript_id=transcript.transcript_id) }}" method="POST"
+                                                      onsubmit="return confirm('Delete this transcript and its associated reports?');">
+                                                    <button type="submit" class="rounded-lg border border-red-100 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-600 transition hover:border-red-200 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500">
+                                                        Delete
+                                                    </button>
+                                                </form>
+                                            </div>
+                                        </li>
+                                    {% endfor %}
+                                </ul>
                             </li>
                         {% endfor %}
                     </ul>
@@ -124,8 +163,8 @@
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                             </svg>
                         </div>
-                        <p class="mt-3 text-sm font-semibold text-slate-800">No transcripts yet</p>
-                        <p class="mt-1 text-sm text-slate-500">Acquire your first call above to get started.</p>
+                        <p class="mt-3 text-sm font-semibold text-slate-800">No saved tickers yet</p>
+                        <p class="mt-1 text-sm text-slate-500">Acquire a transcript to add its ticker here.</p>
                     </div>
                 {% endif %}
             </section>
@@ -161,7 +200,7 @@
                 <div class="flex items-center justify-between border-b border-slate-100 px-5 py-5 sm:px-7">
                     <div>
                         <h2 class="text-lg font-semibold text-slate-900">Your analysis reports</h2>
-                        <p class="mt-1 text-sm text-slate-500">Review, download, or remove a report.</p>
+                        <p class="mt-1 text-sm text-slate-500">Open and manage your generated reports.</p>
                     </div>
                     <span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{{ reports|length }}</span>
                 </div>
@@ -203,7 +242,7 @@
                             </svg>
                         </div>
                         <p class="mt-3 text-sm font-semibold text-slate-800">No analysis reports yet</p>
-                        <p class="mt-1 text-sm text-slate-500">Choose a transcript above and run your first analysis.</p>
+                        <p class="mt-1 text-sm text-slate-500">New reports will appear here after analysis.</p>
                     </div>
                 {% endif %}
             </section>
@@ -291,6 +330,26 @@
         button.classList.add('cursor-not-allowed', 'opacity-50');
         document.getElementById('button-text').classList.add('hidden');
         document.getElementById('loading-spinner').classList.remove('hidden');
+    });
+
+    document.querySelectorAll('.check-transcript-form').forEach(function(form) {
+        form.addEventListener('submit', function() {
+            const button = form.querySelector('button');
+            button.disabled = true;
+            button.classList.add('cursor-not-allowed', 'opacity-50');
+            form.querySelector('.check-transcript-label').textContent = 'Checking…';
+            form.querySelector('svg').classList.remove('hidden');
+        });
+    });
+
+    document.querySelectorAll('.analysis-item-form').forEach(function(form) {
+        form.addEventListener('submit', function() {
+            const button = form.querySelector('button');
+            button.disabled = true;
+            button.classList.add('cursor-not-allowed', 'opacity-50');
+            form.querySelector('.analysis-label').textContent = 'Analyzing…';
+            form.querySelector('svg').classList.remove('hidden');
+        });
     });
 </script>
 {% endblock content %}

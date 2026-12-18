@@ -25,6 +25,8 @@ _The app is currently a local Flask application, not publicly deployed._
 To use this app, run the following command `python app.py`
 > - The app supports multiple users with individual analysis reports. You will be prompted to log in or register a new account.
 > - The core of the app is the Dashboard, where you can acquire new earnings call transcripts and run your analysis.
+- Saved transcripts are grouped by ticker. Use **Check Qx YYYY** to check the fiscal quarter after that ticker's latest saved transcript. Each check makes one Alpha Vantage transcript request and does not repeat company-profile or logo lookups.
+- Checks are user-triggered; if a transcript is not available yet, you can retry later. When one is found, the app saves it and automatically generates an AI report.
 
 Acquiring a Transcript
 > - On the dashboard, search for a company by name or ticker, select the matching exchange-specific symbol, and choose a Fiscal Year and Fiscal Quarter. You can also enter a ticker directly.
@@ -33,7 +35,7 @@ Acquiring a Transcript
 > - Transcripts are stored and can be viewed or deleted from the dashboard.
 
 Running an AI Analysis
-> - Once a transcript is acquired, enter its Transcript ID into the "Analyze Transcript" form.
+> - To analyze a saved transcript manually, use its "Analyze" action or enter its Transcript ID into the "Analyze Transcript" form.
 > - The app will then send the transcript to Mistral and save its analysis as a report.
 > - Analysis reports are stored per user and can be viewed or deleted from the dashboard.
 > - Each report has its own persistent chatbot conversations. The report chat lists previous conversations, and replies use up to the six most recent completed exchanges in the selected conversation as context.

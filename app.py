@@ -168,6 +168,51 @@ def _extract_transcript_text(transcript_raw: Any) -> str:
         return str(transcript_raw.get("text") or transcript_raw.get("transcript") or "")
     return str(transcript_raw)
 
+def _next_fiscal_period(transcripts: list[EarningsCallTranscript]) -> tuple[int, int]:
+    """Return the fiscal quarter immediately after a user's latest saved transcript."""
+    latest = max(
+        transcripts,
+        key=lambda transcript: (transcript.fiscal_year, transcript.fiscal_quarter),
+    )
+    if latest.fiscal_quarter == 4:
+        return latest.fiscal_year + 1, 1
+    return latest.fiscal_year, latest.fiscal_quarter + 1
+
+def _generate_analysis_report(
+    transcript: EarningsCallTranscript, user_id: int
+) -> tuple[AnalysisReport | None, str | None]:
+    """Generate and save a report for a transcript owned by the requesting user."""
+    if transcript.user_id != user_id:
+        return None, "You do not have permission to analyze this transcript."
+    if not mistral_service:
+        return None, "Mistral analysis is unavailable. Configure MISTRAL_API_KEY and try again."
+
+    transcript_text = _extract_transcript_text(transcript.transcript_raw)
+    if not transcript_text:
+        return None, "The transcript does not contain any text to analyze."
+
+    try:
+        result = mistral_service.analyze_transcript(transcript_text)
+        analysis_json = result.model_dump()
+    except Exception as error:
+        app.logger.error(
+            f"Mistral analysis failed for transcript {transcript.transcript_id}: {error}",
+            exc_info=True,
+        )
+        return None, "Mistral analysis failed. Please try again later."
+
+    report = data_manager.create_analysis_report(
+        user_id=user_id,
+        transcript_id=transcript.transcript_id,
+        mistral_analysis_json=analysis_json,
+    )
+    if not report:
+        app.logger.error(
+            f"Failed to save analysis report for transcript {transcript.transcript_id}"
+        )
+        return None, "The transcript was saved, but its analysis report could not be saved."
+    return report, None
+
 def _index_transcript_to_rag(transcript: EarningsCallTranscript) -> bool:
     """Index a transcript into the RAG system with proper metadata"""
     if not rag_manager:
@@ -427,12 +472,41 @@ def dashboard():
     app.logger.debug(f"Dashboard accessed by user: {current_user.username} (ID: {current_user.user_id})")
     reports = data_manager.get_reports_for_user(current_user.user_id)
     transcripts = data_manager.get_transcripts_for_user(current_user.user_id)
-    companies = data_manager.get_all_companies()
-    
+
+    company_groups: dict[str, dict[str, Any]] = {}
+    for transcript in transcripts:
+        group = company_groups.setdefault(
+            transcript.ticker_symbol,
+            {
+                "ticker_symbol": transcript.ticker_symbol,
+                "company_name": (
+                    transcript.company.company_name
+                    if transcript.company
+                    else transcript.ticker_symbol
+                ),
+                "transcripts": [],
+            },
+        )
+        group["transcripts"].append(transcript)
+
+    for group in company_groups.values():
+        group["transcripts"].sort(
+            key=lambda transcript: (transcript.fiscal_year, transcript.fiscal_quarter),
+            reverse=True,
+        )
+        group["next_fiscal_year"], group["next_fiscal_quarter"] = (
+            _next_fiscal_period(group["transcripts"])
+        )
+
+    latest_reports_by_transcript: dict[int, AnalysisReport] = {}
+    for report in reports:
+        latest_reports_by_transcript.setdefault(report.transcript_id, report)
+
     return render_template('dashboard.html',
                          reports=reports[:10],
-                         transcripts=transcripts[:20],
-                         companies=companies)
+                         transcripts=transcripts,
+                         company_groups=list(company_groups.values()),
+                         latest_reports_by_transcript=latest_reports_by_transcript)
 
 @app.route('/api/v1/companies/search', methods=['POST'])
 @login_required
@@ -624,6 +698,122 @@ def acquire_transcript():
         flash(f"Error: {e}", 'danger')
         return redirect(url_for('dashboard'))
 
+@app.route('/companies/<ticker>/check-transcript', methods=['POST'])
+@login_required
+@limiter.limit("10 per hour")
+def check_new_transcript(ticker: str):
+    """Check a user's saved ticker for the next fiscal-quarter transcript."""
+    ticker = ticker.strip().upper()
+    user_transcripts = [
+        transcript
+        for transcript in data_manager.get_transcripts_for_user(current_user.user_id)
+        if transcript.ticker_symbol.upper() == ticker
+    ]
+    if not user_transcripts:
+        app.logger.warning(
+            f"Transcript check requested for untracked ticker {ticker} "
+            f"by {current_user.username}"
+        )
+        flash("That ticker is not in your saved transcripts.", "danger")
+        return redirect(url_for("dashboard"))
+
+    if not alphavantage_service:
+        app.logger.error("Transcript check failed: Alpha Vantage service not available")
+        flash("Alpha Vantage is unavailable. Please try again later.", "danger")
+        return redirect(url_for("dashboard"))
+
+    fiscal_year, fiscal_quarter = _next_fiscal_period(user_transcripts)
+    app.logger.info(
+        f"Checking for {ticker} Q{fiscal_quarter} {fiscal_year} transcript "
+        f"for {current_user.username}"
+    )
+
+    try:
+        transcript_data = alphavantage_service.get_earnings_transcript(
+            ticker, fiscal_year, fiscal_quarter
+        )
+    except Exception as error:
+        app.logger.error(
+            f"Alpha Vantage transcript check failed for "
+            f"{ticker} Q{fiscal_quarter} {fiscal_year}: {error}",
+            exc_info=True,
+        )
+        flash("Could not check for a new transcript. Please try again later.", "danger")
+        return redirect(url_for("dashboard"))
+
+    if not transcript_data:
+        flash(
+            f"No new transcript found for {ticker} Q{fiscal_quarter} "
+            f"{fiscal_year} yet. This check used one Alpha Vantage request; "
+            "you can check again later.",
+            "info",
+        )
+        return redirect(url_for("dashboard"))
+
+    transcript_date = transcript_data.get("date")
+    try:
+        call_date = (
+            datetime.strptime(transcript_date, "%Y-%m-%d")
+            if transcript_date
+            else None
+        )
+    except (TypeError, ValueError) as error:
+        app.logger.error(
+            f"Invalid call date from Alpha Vantage for "
+            f"{ticker} Q{fiscal_quarter} {fiscal_year}: {error}",
+            exc_info=True,
+        )
+        flash(
+            "Alpha Vantage returned a transcript with an invalid call date; "
+            "it could not be saved.",
+            "danger",
+        )
+        return redirect(url_for("dashboard"))
+    transcript = data_manager.add_transcript(
+        user_id=current_user.user_id,
+        ticker_symbol=ticker,
+        fiscal_year=fiscal_year,
+        fiscal_quarter=fiscal_quarter,
+        call_date=call_date,
+        transcript_raw=transcript_data["transcript"],
+        transcript_split=transcript_data.get("transcript_split"),
+        source_url=f"AlphaVantage:{ticker}-{fiscal_year}-Q{fiscal_quarter}",
+    )
+    if not transcript:
+        app.logger.error(
+            f"Failed to save checked transcript for "
+            f"{ticker} Q{fiscal_quarter} {fiscal_year}"
+        )
+        flash(
+            f"A transcript was found for {ticker} Q{fiscal_quarter} "
+            f"{fiscal_year}, but it could not be saved.",
+            "danger",
+        )
+        return redirect(url_for("dashboard"))
+
+    if rag_manager and not _index_transcript_to_rag(transcript):
+        app.logger.warning(
+            f"Transcript {transcript.transcript_id} was saved but could not be indexed"
+        )
+
+    report, analysis_error = _generate_analysis_report(
+        transcript, current_user.user_id
+    )
+    if report:
+        flash(
+            f"New {ticker} Q{fiscal_quarter} {fiscal_year} transcript acquired "
+            f"and analyzed. View report #{report.report_id} below.",
+            "success",
+        )
+    else:
+        flash(
+            f"New {ticker} Q{fiscal_quarter} {fiscal_year} transcript acquired, "
+            f"but an AI report was not generated: {analysis_error} "
+            "You can retry from the transcript list.",
+            "warning",
+        )
+    return redirect(url_for("dashboard"))
+
 @app.route('/transcripts/<int:transcript_id>')
 @login_required
 @limiter.limit("30 per minute")
@@ -736,35 +926,26 @@ def request_analysis():
         app.logger.warning(f"Transcript not found for analysis: {transcript_id}")
         flash("Transcript not found", 'danger')
         return redirect(url_for('dashboard'))
-    
-    transcript_text = _extract_transcript_text(transcript.transcript_raw)
-    if not mistral_service:
-        app.logger.error("Mistral analysis requested but MISTRAL_API_KEY is not configured")
-        flash("Mistral analysis is unavailable. Configure MISTRAL_API_KEY and try again.", 'danger')
+
+    if transcript.user_id != current_user.user_id:
+        app.logger.warning(
+            f"Unauthorized analysis attempt: transcript {transcript_id} "
+            f"requested by {current_user.username}"
+        )
+        flash("Transcript not found", "danger")
         return redirect(url_for('dashboard'))
 
-    try:
-        app.logger.info(f"Running Mistral analysis for transcript {transcript_id}")
-        result = mistral_service.analyze_transcript(transcript_text)
-        mistral_analysis_json = result.model_dump()
-    except Exception as e:
-        app.logger.error(f"Mistral analysis failed for transcript {transcript_id}: {e}", exc_info=True)
-        flash("Mistral analysis failed. Please try again later.", 'danger')
-        return redirect(url_for('dashboard'))
-    
-    new_report = data_manager.create_analysis_report(
-        user_id=current_user.user_id,
-        transcript_id=transcript_id,
-        mistral_analysis_json=mistral_analysis_json
+    app.logger.info(f"Running Mistral analysis for transcript {transcript_id}")
+    new_report, analysis_error = _generate_analysis_report(
+        transcript, current_user.user_id
     )
-    
+
     if new_report:
         app.logger.info(f"Analysis report created: {new_report.report_id} for transcript {transcript_id}")
         flash(f"✓ Analysis complete! Report #{new_report.report_id} created.", 'success')
         return redirect(url_for('dashboard'))
     else:
-        app.logger.error(f"Failed to save analysis report for transcript {transcript_id}")
-        flash("Failed to save analysis report", 'danger')
+        flash(analysis_error or "Failed to save analysis report", 'danger')
         return redirect(url_for('dashboard'))
 
 @app.route('/analysis/<int:report_id>')
